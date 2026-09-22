@@ -769,19 +769,42 @@ const getFNSpending = person => {
   return S.transactions.filter(t=>(t.status==='accepted'||t.status==='reviewed')&&t.category===catName&&t.date>cutoff).reduce((a,t)=>a+(t.amount||0),0);
 };
 const calcSpendingBal = (person,debit) => {
-  // Formula: prevBalance - topUpTransfer - fnSpending + $70
-  // Uses the snapshot taken when this step first opened this fortnight (see
-  // openSpendingModal), not the live S.spendingBalances value — the live
-  // value gets overwritten by this same calculation once saved, so reading
-  // it directly would double-count on any second run within the same
+  // Starting point is the ACTUAL bank debit card balance entered by the
+  // user, not the app's own internally tracked total — the tracked total
+  // can't see debit-card spending (only credit-card transactions ever get
+  // reviewed/categorised), so it silently drifts away from reality over
+  // time. The bank figure is always accurate, so using it directly each
+  // fortnight eliminates that drift entirely.
+  // The ONE thing from the app's own tracking that still matters: if the
+  // previous fortnight's calculation came out negative (a genuine
+  // carried-forward deficit from a top-up scenario — money owed back to
+  // savings), that debt doesn't show up in the bank figure and needs to be
+  // subtracted here too. A positive previous tracked total is ignored
+  // entirely, since the bank figure already reflects everything relevant
+  // in that case.
+  // Still uses the snapshot taken when this step first opened this
+  // fortnight (see openSpendingModal) for the carried-deficit figure — the
+  // live tracked value gets overwritten by this same calculation once
+  // saved, so reading it directly would pick up an already-updated value
+  // (rather than the true pre-session one) on a second run within the same
   // fortnight (a typo fix, or a redo after "Undo fortnight").
   const snap=S.workflowData?.spendingSnapshot;
-  const prevBal=snap?(person==='Benj'?snap.benj:snap.kasie):(person==='Benj'?(S.spendingBalances?.benj?.current||0):(S.spendingBalances?.kasie?.current||0));
+  const prevTracked=snap?(person==='Benj'?snap.benj:snap.kasie):(person==='Benj'?(S.spendingBalances?.benj?.current||0):(S.spendingBalances?.kasie?.current||0));
+  const carriedDeficit=prevTracked<0?prevTracked:0;
+  const prevBal=debit+carriedDeficit;
   const fnSpend=getFNSpending(person);
   const projectedBal=prevBal-fnSpend+70;
-  // Top-up transfer: if projected balance < $20, transfer ($20 - debit) from budget
-  const topUp=projectedBal<20?Math.max(0,parseFloat((20-debit).toFixed(2))):0;
-  return prevBal-topUp-fnSpend+70;
+  // Top-up case: the debit account gets topped up to a fixed $20 floor,
+  // not to whatever the (negative) projected balance happens to be. That
+  // $20 is now locked in as the minimum operating balance — it isn't part
+  // of her remaining budget surplus/deficit — so the tracked running
+  // balance should subtract the full $20 floor here, not just the transfer
+  // amount that was actually sent ($20 minus whatever was already in the
+  // account). Using the transfer amount here double-counted the existing
+  // debit balance: it's already inside prevBal once, and subtracting only
+  // the transfer portion effectively added it back in a second time.
+  if(projectedBal<20)return projectedBal-20;
+  return projectedBal;
 };
 const calcActualSavings = () => {
   const{ndisOwed,cashSavings,mortgageAhead}=S.overall;
@@ -1472,25 +1495,28 @@ function renderTxList(){
     _ndisId:t.id
   }));
   const allTxs=[...S.transactions,...ndisTxsForList];
-  // Populate the sub-category filter based on whatever subcat values
-  // actually appear for the currently selected category — this naturally
-  // covers every category type (Bills, Presents, NDIS, Additional Money,
-  // anything else with a subcat) without needing separate handling for
-  // each one, and only shows the dropdown at all when there's something
-  // to filter by.
+  // Only show the sub-category filter for categories that genuinely have a
+  // defined sub-category structure — not whatever subcat text happens to
+  // exist in the data. The previous version inferred options dynamically
+  // from actual transaction data, which meant stray free-text (e.g. "iCloud"
+  // typed into a note that ended up in subcat on a Spending transaction)
+  // showed up looking like a real, intentional filter option.
   const subcatSel=document.getElementById('f-subcat');
   let scf='';
   if(subcatSel){
-    if(cf){
-      const subcats=[...new Set(allTxs.filter(t=>t.category===cf).map(t=>t.subcat).filter(Boolean))].sort();
-      if(subcats.length){
-        const prevVal=subcatSel.value;
-        subcatSel.innerHTML='<option value="">All sub-categories</option>'+subcats.map(s=>'<option value="'+s+'"'+(s===prevVal?' selected':'')+'>'+s+'</option>').join('');
-        subcatSel.style.display='';
-      } else {
-        subcatSel.style.display='none';
-        subcatSel.value='';
-      }
+    let definedSubs=null;
+    if(cf==='NDIS'){
+      definedSubs=NDIS_CATS.map(c=>c.name);
+    } else if(cf==='Additional Money'){
+      definedSubs=['Renovations','Maternity',...(S.overall?.additionalCategories||[]).map(e=>e.name)];
+    } else if(cf){
+      const catDef=CATS.find(c=>c.name===cf);
+      definedSubs=catDef?.subs||null;
+    }
+    if(definedSubs&&definedSubs.length){
+      const prevVal=subcatSel.value;
+      subcatSel.innerHTML='<option value="">All sub-categories</option>'+definedSubs.map(s=>'<option value="'+s+'"'+(s===prevVal?' selected':'')+'>'+s+'</option>').join('');
+      subcatSel.style.display='';
     } else {
       subcatSel.style.display='none';
       subcatSel.value='';
@@ -3272,7 +3298,7 @@ function openCSVReview(data){
             +(manualParts.length>1?'<button onclick="S.csvPending.merged['+i+'].manualGroup.splice('+si+',1);openCSVReview(S.csvPending)" style="position:absolute;top:6px;right:6px;background:none;border:none;color:var(--text-danger);font-size:16px;cursor:pointer;padding:0;line-height:1" title="Remove this part">✕</button>':'')
             +'<div style="display:grid;grid-template-columns:auto 1fr auto;gap:6px;margin-bottom:6px;padding-right:'+(manualParts.length>1?'20px':'0')+'">'
             +'<div><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Date</div><input type="date" value="'+mt.date+'" onchange="'+miPath+'.date=this.value" style="width:110px;font-size:12px;padding:6px 4px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)"></div>'
-            +'<div><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Category</div><select onchange="'+miPath+'.category=this.value;openCSVReview(S.csvPending)" style="width:100%;font-size:12px;padding:6px 4px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)">'+CATS.filter(c=>!c.specialAction&&!c.noGrid).map(c=>'<option value="'+c.name+'"'+(c.name===mt.category?' selected':'')+'>'+c.name+'</option>').join('')+'<option value="Other"'+(mt.category==='Other'?' selected':'')+'>Other</option><option value="NDIS"'+(mt.category==='NDIS'?' selected':'')+'">🏥 NDIS</option><option value="Additional Money"'+(mt.category==='Additional Money'?' selected':'')+'>💰 Additional Money</option><option value="💰 Add to Money Owed"'+(mt.category==='💰 Add to Money Owed'?' selected':'')+'>💰 Money Owed</option></select></div>'
+            +'<div><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Category</div><select onchange="'+miPath+'.category=this.value;openCSVReview(S.csvPending)" style="width:100%;font-size:12px;padding:6px 4px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)">'+CATS.filter(c=>!c.specialAction&&!c.noGrid).map(c=>'<option value="'+c.name+'"'+(c.name===mt.category?' selected':'')+'>'+c.name+'</option>').join('')+'<option value="Other"'+(mt.category==='Other'?' selected':'')+'>Other</option><option value="NDIS"'+(mt.category==='NDIS'?' selected':'')+'>🏥 NDIS</option><option value="Additional Money"'+(mt.category==='Additional Money'?' selected':'')+'>💰 Additional Money</option><option value="💰 Add to Money Owed"'+(mt.category==='💰 Add to Money Owed'?' selected':'')+'>💰 Money Owed</option></select></div>'
             +'<div><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Amount ($)</div><input type="number" value="'+mt.amount+'" step="0.01" onchange="'+miPath+'.amount=parseFloat(this.value)" style="width:75px;font-size:12px;padding:6px 4px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)"></div>'
             +'</div>'
             +(()=>{const catName=mt.category||'';const cat=CATS.find(c=>c.name===catName);const additionalSubs=['Renovations','Maternity',...(S.overall?.additionalCategories||[]).map(e=>e.name)];const subs=cat?.subs||(catName==='Additional Money'?additionalSubs:(catName==='Renovations'||catName==='Maternity')?null:null);return subs?'<div style="margin-bottom:6px"><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Sub-category</div><select onchange="'+miPath+'.subcat=this.value" style="width:100%;font-size:12px;padding:6px 4px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)"><option value="">-- Select --</option>'+subs.map(s=>'<option value="'+s+'"'+(s===mt.subcat?' selected':'')+'>'+s+'</option>').join('')+'</select></div>':''})()
@@ -3311,7 +3337,7 @@ function openCSVReview(data){
         +'<div><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Amount ($)</div><input type="number" value="'+t.amount+'" step="0.01" onchange="S.csvPending.unmatchedCSV['+i+'].amount=parseFloat(this.value)" style="width:75px;font-size:12px;padding:6px 4px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)"></div>'
         +'</div>'
         +'<div id="csv-sub-c'+i+'" style="margin-bottom:6px">'+renderCSVSubcatNamed('c'+i,t.category,t.subcat)+'</div>'
-        +'<div id="csv-split-c'+i+'" style="display:none;margin-bottom:6px"><div style="font-size:11px;font-weight:600;color:var(--text-secondary);margin-bottom:6px;text-transform:uppercase;letter-spacing:.04em">Split amounts</div><div id="csv-split-rows-c'+i+'"></div><button class="btn btn-sm" onclick="addCSVSplitRow(\'c'+i+'\')" style="margin-top:4px">+ Add split</button></div>'
+        +'<div id="csv-split-c'+i+'" style="display:'+(t.category==='Split'?'block':'none')+';margin-bottom:6px"><div style="font-size:11px;font-weight:600;color:var(--text-secondary);margin-bottom:6px;text-transform:uppercase;letter-spacing:.04em">Split amounts</div><div id="csv-split-rows-c'+i+'">'+((t.splitRows&&t.splitRows.length)?t.splitRows.map(sr=>buildCSVSplitRowHTML('c'+i,sr)).join(''):(t.category==='Split'?buildCSVSplitRowHTML('c'+i,null)+buildCSVSplitRowHTML('c'+i,null):''))+'</div><button class="btn btn-sm" onclick="addCSVSplitRow(\'c'+i+'\')" style="margin-top:4px">+ Add split</button></div>'
         +'<div style="margin-bottom:6px"><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Description</div><input type="text" value="'+t.description+'" onchange="S.csvPending.unmatchedCSV['+i+'].description=this.value" style="width:100%;font-size:12px;padding:6px 8px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)"></div>'
         +'<div id="csv-owed-c'+i+'" style="margin-bottom:6px;display:'+(t.category==='Money Owed'?'block':'none')+'"><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Who owes you?</div><input type="text" id="csv-owed-desc-c'+i+'" placeholder="e.g. John owes for dinner" value="'+(t.owedDesc||'')+'" onchange="S.csvPending.unmatchedCSV['+i+'].owedDesc=this.value" style="width:100%;font-size:12px;padding:6px 8px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)"></div>'
         +'<button class="btn btn-sm" style="color:var(--blue);border-color:var(--blue);margin-bottom:8px;width:100%" onclick="toggleAddFromUnmatched(\'c'+i+'\','+i+',\'csv\')">+ Add from unmatched transactions</button>'
@@ -3605,7 +3631,7 @@ function toggleCSVSplit(key,catName,idx,section){
     if(subcatArea)subcatArea.style.display='none';
     if(descArea)descArea.style.display='none';
     if(owedArea)owedArea.style.display='none';
-    if(splitArea&&!splitArea.querySelector('.csv-split-row'))addCSVSplitRow(key);
+    if(splitArea&&!splitArea.querySelector('.csv-split-row')){addCSVSplitRow(key);addCSVSplitRow(key);}
   } else {
     if(splitArea)splitArea.style.display='none';
     if(subcatArea)subcatArea.style.display='block';
@@ -3613,17 +3639,53 @@ function toggleCSVSplit(key,catName,idx,section){
     if(owedArea)owedArea.style.display=catName==='Money Owed'?'block':'none';
   }
 }
+function getCSVItemByKey(key){
+  const prefix=key[0];
+  const idx=parseInt(key.slice(1));
+  if(prefix==='c')return S.csvPending?.unmatchedCSV?.[idx];
+  if(prefix==='m')return S.csvPending?.merged?.[idx]?.csv;
+  return null;
+}
+function syncCSVSplitRowsToData(key){
+  // Split rows were previously pure DOM state, never written back into
+  // S.csvPending — so any full re-render of this screen (triggered by
+  // editing a completely different transaction elsewhere in the same
+  // review) silently wiped out whatever split rows had been filled in
+  // here, while the category itself ('Split') stayed correctly saved.
+  // That mismatch is exactly what let a transaction end up stuck showing
+  // the literal word "Split" with no real split ever having happened.
+  // Persisting the actual row data on every change, and rebuilding from it
+  // on render (see buildCSVSplitRowHTML below), fixes this properly.
+  const item=getCSVItemByKey(key);
+  if(!item)return;
+  const rows=document.querySelectorAll('#csv-split-rows-'+key+' .csv-split-row');
+  const splitRows=[];
+  rows.forEach(row=>{
+    const cat=row.querySelector('select')?.value||'';
+    const inputs=row.querySelectorAll('input');
+    splitRows.push({category:cat,description:inputs[0]?.value||'',amount:inputs[1]?.value||''});
+  });
+  item.splitRows=splitRows;
+}
+function buildCSVSplitRowHTML(key,saved){
+  const sortedCats=CATS.filter(c=>!c.specialAction&&!c.noGrid).map(c=>c.name).sort();
+  const cat=saved?.category||'';
+  const desc=saved?.description||'';
+  const amt=saved?.amount||'';
+  return '<div class="csv-split-row split-row" style="margin-bottom:8px;display:flex;flex-direction:column;gap:4px;padding:8px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface2)">'
+    +'<div style="display:flex;gap:4px;align-items:center"><select onchange="autoFillCSVSplit(\''+key+'\');syncCSVSplitRowsToData(\''+key+'\')" style="flex:1;min-width:0;font-size:12px;padding:6px 8px;border-radius:var(--radius-sm);border:1px solid var(--border2);background:var(--surface);color:var(--text);font-family:inherit"><option value="">-- Category --</option>'+sortedCats.map(n=>'<option value="'+n+'"'+(n===cat?' selected':'')+'>'+n+'</option>').join('')+'<option value="Other"'+(cat==='Other'?' selected':'')+'>Other</option><option value="Renovations"'+(cat==='Renovations'?' selected':'')+'>🏗 Renovations</option></select><button class="btn btn-sm" onclick="this.parentNode.parentNode.remove();autoFillCSVSplit(\''+key+'\');syncCSVSplitRowsToData(\''+key+'\')" style="color:var(--red);border-color:var(--red);padding:5px 8px;flex-shrink:0">✕</button></div>'
+    +'<input type="text" placeholder="Summary" value="'+desc+'" oninput="syncCSVSplitRowsToData(\''+key+'\')" style="width:100%;font-size:12px;padding:6px 8px;border-radius:var(--radius-sm);border:1px solid var(--border2);background:var(--surface);color:var(--text);font-family:inherit">'
+    +'<input type="number" placeholder="Amount" step="0.01" min="0" value="'+amt+'" oninput="autoFillCSVSplit(\''+key+'\');syncCSVSplitRowsToData(\''+key+'\')" style="width:100%;font-size:12px;padding:6px 8px;border-radius:var(--radius-sm);border:1px solid var(--border2);background:var(--surface);color:var(--text);font-family:inherit">'
+    +'</div>';
+}
 function addCSVSplitRow(key){
   const container=document.getElementById('csv-split-rows-'+key);
   if(!container)return;
-  const div=document.createElement('div');
-  div.className='csv-split-row split-row';
-  div.style.cssText='margin-bottom:8px;display:flex;flex-direction:column;gap:4px;padding:8px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface2)';
-  const sortedCats=CATS.filter(c=>!c.specialAction&&!c.noGrid).map(c=>c.name).sort();
-  div.innerHTML='<div style="display:flex;gap:4px;align-items:center"><select onchange="autoFillCSVSplit(\''+key+'\')" style="flex:1;min-width:0;font-size:12px;padding:6px 8px;border-radius:var(--radius-sm);border:1px solid var(--border2);background:var(--surface);color:var(--text);font-family:inherit"><option value="">-- Category --</option>'+sortedCats.map(n=>'<option value="'+n+'">'+n+'</option>').join('')+'<option value="Other">Other</option><option value="Renovations">🏗 Renovations</option></select><button class="btn btn-sm" onclick="this.parentNode.parentNode.remove();autoFillCSVSplit(\''+key+'\')" style="color:var(--red);border-color:var(--red);padding:5px 8px;flex-shrink:0">✕</button></div><input type="text" placeholder="Summary" style="width:100%;font-size:12px;padding:6px 8px;border-radius:var(--radius-sm);border:1px solid var(--border2);background:var(--surface);color:var(--text);font-family:inherit"><input type="number" placeholder="Amount" step="0.01" min="0" oninput="autoFillCSVSplit(\''+key+'\')" style="width:100%;font-size:12px;padding:6px 8px;border-radius:var(--radius-sm);border:1px solid var(--border2);background:var(--surface);color:var(--text);font-family:inherit">';
-  container.appendChild(div);
+  container.insertAdjacentHTML('beforeend',buildCSVSplitRowHTML(key,null));
+  syncCSVSplitRowsToData(key);
   autoFillCSVSplit(key);
 }
+
 
 function autoFillCSVSplit(key){
   const prefix=key[0];
@@ -3650,13 +3712,28 @@ function autoFillCSVSplit(key){
 function getCSVSplitRows(key){
   const rows=document.querySelectorAll('#csv-split-rows-'+key+' .csv-split-row');
   const splits=[];
-  rows.forEach(row=>{
-    const selects=row.querySelectorAll('select');
-    const inputs=row.querySelectorAll('input');
-    const cat=selects[0]?.value||'';
-    const desc=inputs[0]?.value||'';
-    const amt=parseFloat(inputs[1]?.value)||0;
-    if(cat&&amt)splits.push({category:cat,description:desc,amount:amt});
+  if(rows.length){
+    // Prefer live DOM state when it's actually there — freshest, catches
+    // anything not yet synced to the data model.
+    rows.forEach(row=>{
+      const selects=row.querySelectorAll('select');
+      const inputs=row.querySelectorAll('input');
+      const cat=selects[0]?.value||'';
+      const desc=inputs[0]?.value||'';
+      const amt=parseFloat(inputs[1]?.value)||0;
+      if(cat&&amt)splits.push({category:cat,description:desc,amount:amt});
+    });
+    return splits;
+  }
+  // Fall back to the persisted data — this is the actual fix: previously,
+  // if the DOM elements weren't found (e.g. after a re-render triggered by
+  // editing something else in the same review), this returned nothing at
+  // all, and the transaction was saved with category still literally
+  // "Split" instead of being split. Now the real split data survives that.
+  const item=getCSVItemByKey(key);
+  (item?.splitRows||[]).forEach(sr=>{
+    const amt=parseFloat(sr.amount)||0;
+    if(sr.category&&amt)splits.push({category:sr.category,description:sr.description||'',amount:amt});
   });
   return splits;
 }
