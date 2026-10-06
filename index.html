@@ -3339,7 +3339,7 @@ function openCSVReview(data){
         +'<div id="csv-sub-c'+i+'" style="margin-bottom:6px">'+renderCSVSubcatNamed('c'+i,t.category,t.subcat)+'</div>'
         +'<div id="csv-split-c'+i+'" style="display:'+(t.category==='Split'?'block':'none')+';margin-bottom:6px"><div style="font-size:11px;font-weight:600;color:var(--text-secondary);margin-bottom:6px;text-transform:uppercase;letter-spacing:.04em">Split amounts</div><div id="csv-split-rows-c'+i+'">'+((t.splitRows&&t.splitRows.length)?t.splitRows.map(sr=>buildCSVSplitRowHTML('c'+i,sr)).join(''):(t.category==='Split'?buildCSVSplitRowHTML('c'+i,null)+buildCSVSplitRowHTML('c'+i,null):''))+'</div><button class="btn btn-sm" onclick="addCSVSplitRow(\'c'+i+'\')" style="margin-top:4px">+ Add split</button></div>'
         +'<div style="margin-bottom:6px"><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Description</div><input type="text" value="'+t.description+'" onchange="S.csvPending.unmatchedCSV['+i+'].description=this.value" style="width:100%;font-size:12px;padding:6px 8px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)"></div>'
-        +'<div id="csv-owed-c'+i+'" style="margin-bottom:6px;display:'+(t.category==='Money Owed'?'block':'none')+'"><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Who owes you?</div><input type="text" id="csv-owed-desc-c'+i+'" placeholder="e.g. John owes for dinner" value="'+(t.owedDesc||'')+'" onchange="S.csvPending.unmatchedCSV['+i+'].owedDesc=this.value" style="width:100%;font-size:12px;padding:6px 8px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)"></div>'
+        +'<div id="csv-owed-c'+i+'" style="margin-bottom:6px;display:'+(isOwedCat(t.category)?'block':'none')+'"><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Who owes you?</div><input type="text" id="csv-owed-desc-c'+i+'" placeholder="e.g. John owes for dinner" value="'+(t.owedDesc||'')+'" onchange="S.csvPending.unmatchedCSV['+i+'].owedDesc=this.value" style="width:100%;font-size:12px;padding:6px 8px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)"></div>'
         +'<button class="btn btn-sm" style="color:var(--blue);border-color:var(--blue);margin-bottom:8px;width:100%" onclick="toggleAddFromUnmatched(\'c'+i+'\','+i+',\'csv\')">+ Add from unmatched transactions</button>'
         +'<div id="csv-add-unmatched-c'+i+'" style="display:none;margin-bottom:8px"></div>'
         +'<div style="display:flex;gap:8px;margin-bottom:4px">'
@@ -3636,7 +3636,7 @@ function toggleCSVSplit(key,catName,idx,section){
     if(splitArea)splitArea.style.display='none';
     if(subcatArea)subcatArea.style.display='block';
     if(descArea)descArea.style.display='block';
-    if(owedArea)owedArea.style.display=catName==='Money Owed'?'block':'none';
+    if(owedArea)owedArea.style.display=isOwedCat(catName)?'block':'none';
   }
 }
 function getCSVItemByKey(key){
@@ -3740,6 +3740,12 @@ function getCSVSplitRows(key){
 function renderCSVSubcat(i,catName,selected){const cat=CATS.find(c=>c.name===catName);if(!cat?.subs)return'';return'<div class="field" style="margin:0"><label>Sub-category</label><select>'+cat.subs.map(s=>'<option value="'+s+'"'+(s===selected?' selected':'')+'>'+s+'</option>').join('')+'</select></div>';}
 function updateCSVSubcat(i,catName){const el=document.getElementById('csv-sub-'+i);if(el)el.innerHTML=renderCSVSubcat(i,catName,'');}
 
+const isOwedCat=c=>c==='💰 Add to Money Owed'||c==='Money Owed';
+function addOwedItemOnce(id,desc,amount,date){
+  S.moneyOwedItems=S.moneyOwedItems||[];
+  if(!S.moneyOwedItems.some(o=>o.id===id))S.moneyOwedItems.push({id,description:desc,amount,date});
+  S.overall.moneyOwed=S.moneyOwedItems.reduce((a,o)=>a+o.amount,0);
+}
 function acceptCSVReview(){
   ensureWorkflowSnapshot();
   const{merged,unmatchedCSV,unmatchedManual}=S.csvPending;
@@ -3780,6 +3786,9 @@ function acceptCSVReview(){
         // matching comment in the split-match branch above for why.
         manualTx.originalSource=manualTx.originalSource||manualTx.source;
         manualTx.source='csv';
+        // Category was set to Money Owed during review — create the owed entry
+        // (previously only the label was copied, so nothing reached Money Owed)
+        if(isOwedCat(manualTx.category))addOwedItemOnce('ow_'+manualTx.id,m.manual?.owedDesc||manualTx.description,manualTx.amount,manualTx.date);
       }
     }
   });
@@ -3808,12 +3817,10 @@ function acceptCSVReview(){
     } else if(t.category==='Renovations'){
       S.overall.renovationsBalance=(S.overall.renovationsBalance||0)-t.amount;
       S.transactions.push({...t,status:'pending'});
-    } else if(t.category==='Money Owed'){
+    } else if(isOwedCat(t.category)){
       // Add to money owed list on dashboard
       const owedDesc=t.owedDesc||document.getElementById('csv-owed-desc-'+splitKey)?.value||t.description;
-      S.moneyOwedItems=S.moneyOwedItems||[];
-      S.moneyOwedItems.push({id:'ow_'+Date.now()+'_'+i,description:owedDesc,amount:t.amount,date:t.date});
-      S.overall.moneyOwed=S.moneyOwedItems.reduce((a,o)=>a+o.amount,0);
+      addOwedItemOnce('ow_'+Date.now()+'_'+i,owedDesc,t.amount,t.date);
       // Also record as a transaction
       S.transactions.push({...t,status:'pending'});
     } else {
