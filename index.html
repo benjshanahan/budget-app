@@ -816,7 +816,7 @@ const calcActualSavings = () => {
     const startBal=STARTING_BALANCES[cat.name]||0;
     const spent=getAppCatSpent(cat.name);
     const bal=startBal+(appCycles*cat.fn)-spent;
-    if(bal>0)pos+=bal;
+    pos+=bal; // net: overspent categories draw down the Mortgage Savings pot
   }
   const netSavings=(mortgageAhead||0)-pos;
   return (ndisOwed||0)+(cashSavings||0)+netSavings;
@@ -831,7 +831,7 @@ const getNetSavings = () => {
     const startBal=STARTING_BALANCES[cat.name]||0;
     const spent=getAppCatSpent(cat.name);
     const bal=startBal+(appCycles*cat.fn)-spent;
-    if(bal>0)pos+=bal;
+    pos+=bal; // net: overspent categories draw down the Mortgage Savings pot
   }
   return(actualSavings||0)+(ndisOwed||0)+(cashSavings||0)+(mortgageAhead||0)+(moneyOwed||0)-pos;
 };
@@ -1382,7 +1382,7 @@ function renderOverall(){
   const{actualSavings,ndisOwed,cashSavings,mortgageAhead,moneyOwed}=S.overall;
   document.getElementById('overall-stats').innerHTML=`
     <div class="stat private-sensitive"><div class="stat-label">Target</div><div class="stat-value">$10,000</div></div>
-    <div class="stat private-sensitive" style="cursor:pointer" onclick="if(!privateMode)openActualSavingsDetail()"><div class="stat-label">Actual savings ↗</div><div class="stat-value ${calcActualSavings()>=10000?'pos':'neg'}">${fmt(calcActualSavings())}</div></div>
+    <div class="stat private-sensitive" style="cursor:pointer" onclick="if(!privateMode)openActualSavingsDetail()"><div class="stat-label">Actual savings ↗</div><div class="stat-value ${calcActualSavings()>=10000?'pos':'neg'}">${fmtS(calcActualSavings())}</div></div>
     <div class="stat private-sensitive" style="cursor:pointer" onclick="if(!privateMode)openModal('moneyOwedDetail')"><div class="stat-label">Money owed ↗</div><div class="stat-value pos">${fmt((S.moneyOwedItems||[]).reduce((a,o)=>a+o.amount,0)+getNegativeBudgets().reduce((a,b)=>a+b.amount,0))}</div></div>
     <div class="stat private-sensitive" style="cursor:pointer" onclick="openAdditionalMoneyDetail()"><div class="stat-label">Additional ↗</div><div class="stat-value pos">${fmt(calcAMBalance('Renovations')+calcAMBalance('Maternity')+(S.overall.additionalCategories||[]).reduce((a,e)=>a+calcAMBalance(e.name),0))}</div></div>
     <div class="stat" style="grid-column:1/-1">
@@ -2005,6 +2005,7 @@ function openSpendingModal(){
       <div style="margin-bottom:8px">
         <div class="calc-row"><span>F/N credit card spending (Benj category)</span><strong>− ${fmt(fnB)}</strong></div>
         <div class="calc-row"><span>Fortnightly allowance</span><strong>+ $70.00</strong></div>
+        <div id="benj-adj"></div>
         <div class="calc-row"><span>Benj's current balance</span><strong id="benj-result" style="font-size:16px">—</strong></div>
       </div>
       <div id="benj-transfer"></div>
@@ -2015,6 +2016,7 @@ function openSpendingModal(){
       <div style="margin-bottom:8px">
         <div class="calc-row"><span>F/N credit card spending (Kasie category)</span><strong>− ${fmt(fnK)}</strong></div>
         <div class="calc-row"><span>Fortnightly allowance</span><strong>+ $70.00</strong></div>
+        <div id="kasie-adj"></div>
         <div class="calc-row"><span>Kasie's current balance</span><strong id="kasie-result" style="font-size:16px">—</strong></div>
       </div>
       <div id="kasie-transfer"></div>
@@ -2023,21 +2025,41 @@ function openSpendingModal(){
 }
 
 function calcSpending(person){
-  const debit=parseFloat(document.getElementById(person.toLowerCase()+'-debit')?.value)||0;
+  const key=person.toLowerCase();
+  const debit=parseFloat(document.getElementById(key+'-debit')?.value)||0;
   const current=calcSpendingBal(person,debit);
-  const resultEl=document.getElementById(person.toLowerCase()+'-result');
-  const transferEl=document.getElementById(person.toLowerCase()+'-transfer');
+  const resultEl=document.getElementById(key+'-result');
+  const transferEl=document.getElementById(key+'-transfer');
+  const adjEl=document.getElementById(key+'-adj');
+  // Show the two adjustments calcSpendingBal applies silently, so the rows
+  // on screen always add up to the balance shown.
+  if(adjEl){
+    const snap=S.workflowData?.spendingSnapshot;
+    const prevTracked=snap?snap[key]:(S.spendingBalances?.[key]?.current||0);
+    const carried=prevTracked<0?prevTracked:0;
+    const projected=debit+carried-getFNSpending(person)+70;
+    let rows='';
+    if(carried<0)rows+='<div class="calc-row"><span>Deficit carried from last fortnight</span><strong>− '+fmt(Math.abs(carried))+'</strong></div>';
+    if(projected<20)rows+='<div class="calc-row"><span>Less $20 minimum kept in account</span><strong>− $20.00</strong></div>';
+    adjEl.innerHTML=rows;
+  }
   if(resultEl){resultEl.textContent=(current<0?'-':'')+fmt(Math.abs(current));resultEl.style.color=current<0?'var(--red)':current<20?'var(--amber)':'var(--green)';}
   if(transferEl){
-    if(current<20){
-      // Balance below $20 — top up to $20
-      const needed=Math.max(0,parseFloat((20-debit).toFixed(2)));
-      if(needed>0)transferEl.innerHTML=`<div class="debt-box"><div class="t-label">⚠ Balance below $20 — top up needed</div><div class="t-amount">Transfer ${fmt(needed)}</div><div class="t-sub">Will bring debit account to $20.00</div></div>`;
-      else transferEl.innerHTML=`<div class="transfer-box"><div class="t-label">✓ Balance OK</div><div class="t-amount">${fmt(debit)}</div><div class="t-sub">No transfer needed</div></div>`;
+    // Where the debit account should end up: the balance itself, but never
+    // less than the $20 minimum.
+    const target=Math.max(20,current);
+    const diff=parseFloat((target-debit).toFixed(2));
+    if(diff>0){
+      if(current<20){
+        transferEl.innerHTML=`<div class="debt-box"><div class="t-label">⚠ Below $20 minimum — top up needed</div><div class="t-amount">Transfer ${fmt(diff)} to ${person}'s debit</div><div class="t-sub">Brings debit account up to $20.00</div></div>`;
+      } else {
+        const amt=Math.min(diff,70);
+        transferEl.innerHTML=`<div class="transfer-box"><div class="t-label">↗ Transfer to ${person}'s debit account</div><div class="t-amount">${fmt(amt)}</div><div class="t-sub">${amt>=70?'Capped at $70 fortnightly limit':'Brings debit account up to '+fmt(target)}</div></div>`;
+      }
+    } else if(diff<0){
+      transferEl.innerHTML=`<div class="transfer-box"><div class="t-label">↙ Move back to savings from ${person}'s debit</div><div class="t-amount">${fmt(Math.abs(diff))}</div><div class="t-sub">Leaves ${fmt(target)} in the debit account${current<20?' (the $20 minimum)':''}</div></div>`;
     } else {
-      // Transfer balance minus debit, capped at $70
-      const transferAmt=Math.min(Math.max(0,parseFloat((current-debit).toFixed(2))),70);
-      transferEl.innerHTML=`<div class="transfer-box"><div class="t-label">↗ Transfer to ${person}'s debit account</div><div class="t-amount">${fmt(transferAmt)}</div><div class="t-sub">${transferAmt>=70?'Capped at $70 fortnightly limit':'Transfer balance less current debit'}</div></div>`;
+      transferEl.innerHTML=`<div class="transfer-box"><div class="t-label">✓ Balance OK</div><div class="t-amount">${fmt(debit)}</div><div class="t-sub">No transfer needed</div></div>`;
     }
   }
 }
@@ -2073,7 +2095,7 @@ function openTxDetail(id){
       <div class="field"><label>Category</label><select id="edit-cat" onchange="updateEditSubcat();toggleEditSplit(this.value)"><option value="Split">⇄ Split transaction</option>${CATS.filter(c=>!c.specialAction&&!c.noGrid).map(c=>c.name).sort().map(n=>'<option value="'+n+'"'+(n===tx.category?' selected':'')+'>'+n+'</option>').join('')}<option value="Other"${tx.category==='Other'?' selected':''}>Other</option><option value="NDIS"${tx.category==='NDIS'?' selected':''}>🏥 NDIS</option><option value="Additional Money"${tx.category==='Additional Money'?' selected':''}>💰 Additional Money</option><option value="➕ Add to Cash Savings"${tx.category==='➕ Add to Cash Savings'?' selected':''}>➕ Add to Cash Savings</option><option value="💰 Add to Money Owed"${tx.category==='💰 Add to Money Owed'?' selected':''}>💰 Add to Money Owed</option></select></div>
       <div class="field"><label>Date</label><input type="date" id="fix-date" value="${tx.date}"></div>
     </div>
-    <div id="edit-subcat-wrap" class="field" style="${txCat?.subs?'':'display:none'}"><label>Sub-category</label><select id="edit-subcat">${txCat?.subs?txCat.subs.map(s=>'<option value="'+s+'"'+(s===tx.subcat?' selected':'')+'>'+s+'</option>').join(''):''}</select></div>
+    <div id="edit-subcat-wrap" class="field" style="${csvSplitSubs(tx.category)?'':'display:none'}"><label>Sub-category</label><select id="edit-subcat">${csvSplitSubs(tx.category)?csvSplitSubs(tx.category).map(s=>'<option value="'+s+'"'+(s===tx.subcat?' selected':'')+'>'+s+'</option>').join(''):''}</select></div>
     ${tx.notes?'<div class="field"><label>Notes</label><input type="text" id="edit-notes" value="'+tx.notes+'" style="width:100%"></div>':''}
     <div id="edit-split-area" style="display:none;margin-bottom:12px">
       <div style="font-size:11px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px">Split into</div>
@@ -2846,9 +2868,10 @@ function updateEditSubcat(){
   const cat=CATS.find(c=>c.name===catName);
   const wrap=document.getElementById('edit-subcat-wrap');
   const sel=document.getElementById('edit-subcat');
-  if(cat?.subs){
+  const editSubs=csvSplitSubs(catName);
+  if(editSubs){
     wrap.style.display='block';
-    sel.innerHTML=cat.subs.map(s=>`<option value="${s}">${s}</option>`).join('');
+    sel.innerHTML=editSubs.map(s=>`<option value="${s}">${s}</option>`).join('');
   } else {
     wrap.style.display='none';
   }
@@ -3663,17 +3686,39 @@ function syncCSVSplitRowsToData(key){
   rows.forEach(row=>{
     const cat=row.querySelector('select')?.value||'';
     const inputs=row.querySelectorAll('input');
-    splitRows.push({category:cat,description:inputs[0]?.value||'',amount:inputs[1]?.value||''});
+    splitRows.push({category:cat,description:inputs[0]?.value||'',amount:inputs[1]?.value||'',subcat:row.querySelector('.csv-split-subcat-sel')?.value||''});
   });
   item.splitRows=splitRows;
+}
+function csvSplitSubs(catName){
+  const cat=CATS.find(c=>c.name===catName);
+  if(cat?.subs)return cat.subs;
+  if(catName==='Additional Money')return['Renovations','Maternity',...(S.overall?.additionalCategories||[]).map(e=>e.name)];
+  return null;
+}
+function csvSplitCatChanged(sel,key){
+  const row=sel.closest('.csv-split-row');
+  const wrap=row?.querySelector('.csv-split-subcat-wrap');
+  const subSel=row?.querySelector('.csv-split-subcat-sel');
+  if(wrap&&subSel){
+    const subs=csvSplitSubs(sel.value);
+    if(subs){subSel.innerHTML='<option value="">-- Sub-category --</option>'+subs.map(x=>'<option value="'+x+'">'+x+'</option>').join('');wrap.style.display='block';}
+    else{subSel.innerHTML='';wrap.style.display='none';}
+  }
+  autoFillCSVSplit(key);syncCSVSplitRowsToData(key);
 }
 function buildCSVSplitRowHTML(key,saved){
   const sortedCats=CATS.filter(c=>!c.specialAction&&!c.noGrid).map(c=>c.name).sort();
   const cat=saved?.category||'';
   const desc=saved?.description||'';
   const amt=saved?.amount||'';
+  const subcat=saved?.subcat||'';
+  const subs=csvSplitSubs(cat);
+  const subHtml='<div class="csv-split-subcat-wrap" style="display:'+(subs?'block':'none')+'"><select class="csv-split-subcat-sel" onchange="syncCSVSplitRowsToData(\''+key+'\')" style="width:100%;font-size:12px;padding:6px 8px;border-radius:var(--radius-sm);border:1px solid var(--border2);background:var(--surface);color:var(--text);font-family:inherit">'+(subs?'<option value="">-- Sub-category --</option>'+subs.map(x=>'<option value="'+x+'"'+(x===subcat?' selected':'')+'>'+x+'</option>').join(''):'')+'</select></div>';
+  const opt=(v,label)=>'<option value="'+v+'"'+(cat===v?' selected':'')+'>'+label+'</option>';
   return '<div class="csv-split-row split-row" style="margin-bottom:8px;display:flex;flex-direction:column;gap:4px;padding:8px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface2)">'
-    +'<div style="display:flex;gap:4px;align-items:center"><select onchange="autoFillCSVSplit(\''+key+'\');syncCSVSplitRowsToData(\''+key+'\')" style="flex:1;min-width:0;font-size:12px;padding:6px 8px;border-radius:var(--radius-sm);border:1px solid var(--border2);background:var(--surface);color:var(--text);font-family:inherit"><option value="">-- Category --</option>'+sortedCats.map(n=>'<option value="'+n+'"'+(n===cat?' selected':'')+'>'+n+'</option>').join('')+'<option value="Other"'+(cat==='Other'?' selected':'')+'>Other</option><option value="Renovations"'+(cat==='Renovations'?' selected':'')+'>🏗 Renovations</option></select><button class="btn btn-sm" onclick="this.parentNode.parentNode.remove();autoFillCSVSplit(\''+key+'\');syncCSVSplitRowsToData(\''+key+'\')" style="color:var(--red);border-color:var(--red);padding:5px 8px;flex-shrink:0">✕</button></div>'
+    +'<div style="display:flex;gap:4px;align-items:center"><select onchange="csvSplitCatChanged(this,\''+key+'\')" style="flex:1;min-width:0;font-size:12px;padding:6px 8px;border-radius:var(--radius-sm);border:1px solid var(--border2);background:var(--surface);color:var(--text);font-family:inherit"><option value="">-- Category --</option>'+sortedCats.map(n=>opt(n,n)).join('')+opt('Other','Other')+opt('NDIS','🏥 NDIS')+opt('Additional Money','💰 Additional Money')+opt('💰 Add to Money Owed','💰 Money Owed')+opt('Renovations','🏗 Renovations')+'</select><button class="btn btn-sm" onclick="this.parentNode.parentNode.remove();autoFillCSVSplit(\''+key+'\');syncCSVSplitRowsToData(\''+key+'\')" style="color:var(--red);border-color:var(--red);padding:5px 8px;flex-shrink:0">✕</button></div>'
+    +subHtml
     +'<input type="text" placeholder="Summary" value="'+desc+'" oninput="syncCSVSplitRowsToData(\''+key+'\')" style="width:100%;font-size:12px;padding:6px 8px;border-radius:var(--radius-sm);border:1px solid var(--border2);background:var(--surface);color:var(--text);font-family:inherit">'
     +'<input type="number" placeholder="Amount" step="0.01" min="0" value="'+amt+'" oninput="autoFillCSVSplit(\''+key+'\');syncCSVSplitRowsToData(\''+key+'\')" style="width:100%;font-size:12px;padding:6px 8px;border-radius:var(--radius-sm);border:1px solid var(--border2);background:var(--surface);color:var(--text);font-family:inherit">'
     +'</div>';
@@ -3721,7 +3766,7 @@ function getCSVSplitRows(key){
       const cat=selects[0]?.value||'';
       const desc=inputs[0]?.value||'';
       const amt=parseFloat(inputs[1]?.value)||0;
-      if(cat&&amt)splits.push({category:cat,description:desc,amount:amt});
+      if(cat&&amt)splits.push({category:cat,description:desc,amount:amt,subcat:row.querySelector('.csv-split-subcat-sel')?.value||''});
     });
     return splits;
   }
@@ -3733,7 +3778,7 @@ function getCSVSplitRows(key){
   const item=getCSVItemByKey(key);
   (item?.splitRows||[]).forEach(sr=>{
     const amt=parseFloat(sr.amount)||0;
-    if(sr.category&&amt)splits.push({category:sr.category,description:sr.description||'',amount:amt});
+    if(sr.category&&amt)splits.push({category:sr.category,description:sr.description||'',amount:amt,subcat:sr.subcat||''});
   });
   return splits;
 }
@@ -3805,7 +3850,11 @@ function acceptCSVReview(){
     if(t.category==='Split'){
       const splits=getCSVSplitRows(splitKey);
       if(splits.length){
-        splits.forEach(sp=>S.transactions.push({id:'csv_split_'+Date.now()+'_'+Math.random(),date:t.date,description:sp.description||t.description,amount:sp.amount,category:sp.category,subcat:'',method:'credit',status:'pending',source:'csv'}));
+        splits.forEach(sp=>{
+          const partId='csv_split_'+Date.now()+'_'+Math.random();
+          S.transactions.push({id:partId,date:t.date,description:sp.description||t.description,amount:sp.amount,category:sp.category,subcat:sp.subcat||'',method:'credit',status:'pending',source:'csv'});
+          if(isOwedCat(sp.category))addOwedItemOnce('ow_'+partId,sp.description||t.description,sp.amount,t.date);
+        });
       } else {
         // The split rows genuinely couldn't be read (empty, or the DOM
         // really is gone) — rather than silently losing this transaction
@@ -4153,7 +4202,7 @@ function openActualSavingsDetail(){
     const startBal3=STARTING_BALANCES[cat.name]||0;
     const appSpent3=getAppCatSpent(cat.name);
     const bal=startBal3+(appCycles3*cat.fn)-appSpent3;
-    if(bal>0){positiveBudgets+=bal;budgetBreakdown.push({name:cat.name,bal});}
+    positiveBudgets+=bal;budgetBreakdown.push({name:cat.name,bal});
   }
   const netSavings=mortgageAhead-positiveBudgets;
   document.getElementById('txd-title').textContent='Savings breakdown';
@@ -4170,14 +4219,14 @@ function openActualSavingsDetail(){
       <div style="display:flex;justify-content:space-between;align-items:center;padding:12px;background:var(--surface2);border-radius:var(--radius-sm);border:1px solid var(--border)">
         <div>
           <div style="font-size:13px;font-weight:600">Net savings</div>
-          <div style="font-size:11px;color:var(--text2)">Mortgage ahead less positive budget balances</div>
-          <div style="font-size:11px;color:var(--text2);margin-top:4px">${fmt(mortgageAhead)} mortgage − ${fmt(positiveBudgets)} in budgets</div>
+          <div style="font-size:11px;color:var(--text2)">Mortgage ahead less net budget balances (overspent categories reduce it)</div>
+          <div style="font-size:11px;color:var(--text2);margin-top:4px">${fmtS(mortgageAhead)} mortgage − ${fmtS(positiveBudgets)} in budgets</div>
         </div>
         <div style="font-size:18px;font-weight:700;color:${netSavings>=0?'var(--green)':'var(--red)'}">${netSavings<0?'-':''}${fmt(Math.abs(netSavings))}</div>
       </div>
       <div style="display:flex;justify-content:space-between;align-items:center;padding:14px;background:var(--gl);border-radius:var(--radius-sm);border:1px solid #5DBB99;margin-top:4px">
         <div style="font-size:14px;font-weight:700;color:var(--gd)">Total actual savings</div>
-        <div style="font-size:22px;font-weight:700;color:var(--gd)">${fmt(ndisOwed+cashSavings+netSavings)}</div>
+        <div style="font-size:22px;font-weight:700;color:${(ndisOwed+cashSavings+netSavings)<0?'var(--red)':'var(--gd)'}">${fmtS(ndisOwed+cashSavings+netSavings)}</div>
       </div>
     </div>`;
   document.getElementById('txd-actions').innerHTML=`<button class="btn btn-sm" onclick="closeModal('txDetail');setTimeout(()=>openModal('editOverall'),150)">✏️ Edit figures</button><button class="btn btn-sm" onclick="closeModal('txDetail')">Close</button>`;
