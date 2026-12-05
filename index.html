@@ -3952,13 +3952,18 @@ function openAdditionalMoneyDetail(){
 function isAMCat(c){return typeof c==='string'&&c.includes('Additional');}
 function normAMCat(c){return isAMCat(c)?'Additional Money':c;}
 function holidayBuckets(){return['Accommodation','Food','Petrol','Activities','Cubby','Other'];}
+// The two trips that share the one Holiday pot (can be overridden with a "trips" list on the category)
+function holidayTripsOf(e){return(e&&Array.isArray(e.trips)&&e.trips.length)?e.trips:['Sydney/Canberra','Roadtrip Family'];}
+// Trips with no buckets — everything goes under the one category
+function holidayIsFlat(tr){return tr==='Sydney/Canberra';}
 function isHolidayName(n){return String(n||'').trim().toLowerCase().startsWith('holiday');}
 const HOLIDAY_SEP=' › ';
+// A Holiday transaction's sub-category is "Holiday › <trip> › <bucket>"
 function amSubList(keep,all){
   const out=['Renovations','Maternity'];
   (S.overall?.additionalCategories||[]).forEach(e=>{
     if(e.archived&&!all)return;
-    if(isHolidayName(e.name))holidayBuckets().forEach(b=>out.push(e.name+HOLIDAY_SEP+b));
+    if(isHolidayName(e.name))holidayTripsOf(e).forEach(tr=>{if(holidayIsFlat(tr))out.push(e.name+HOLIDAY_SEP+tr);else holidayBuckets().forEach(b=>out.push(e.name+HOLIDAY_SEP+tr+HOLIDAY_SEP+b));});
     else out.push(e.name);
   });
   // An existing transaction in an archived category keeps its value when edited
@@ -3969,14 +3974,24 @@ function amSubMatch(subcat,subName){
   if(subcat===subName)return true;
   return isHolidayName(subName)&&typeof subcat==='string'&&subcat.startsWith(subName+HOLIDAY_SEP);
 }
-function holidayBucketOf(t,holName){
+function holidayParse(t,holName){
   const sc=t.subcat||'';
-  return sc.startsWith(holName+HOLIDAY_SEP)?sc.slice((holName+HOLIDAY_SEP).length):'Other';
+  if(!sc.startsWith(holName+HOLIDAY_SEP))return{trip:'',bucket:''};
+  const rest=sc.slice((holName+HOLIDAY_SEP).length).split(HOLIDAY_SEP);
+  if(rest.length>=2)return{trip:rest[0],bucket:rest[1]};
+  if(holidayIsFlat(rest[0]))return{trip:rest[0],bucket:''};
+  return{trip:'',bucket:rest[0]};
 }
+function holidayIsSorted(t,e){const p=holidayParse(t,e.name);return holidayTripsOf(e).includes(p.trip)&&(holidayIsFlat(p.trip)?p.bucket==='':holidayBuckets().includes(p.bucket));}
 function holidayTxs(e,statuses){
   return S.transactions.filter(t=>
     isAMCat(t.category)&&
     amSubMatch(t.subcat,e.name)&&statuses.includes(t.status)&&(!e.dateAdded||t.date>=e.dateAdded));
+}
+function holidayOptions(e,selected){
+  return holidayTripsOf(e).map(tr=>holidayIsFlat(tr)
+    ?'<option value="'+tr+'|"'+(selected===tr+'|'?' selected':'')+'>'+tr+' Holiday</option>'
+    :'<optgroup label="'+tr+' Holiday">'+holidayBuckets().map(b=>'<option value="'+tr+'|'+b+'"'+(selected===tr+'|'+b?' selected':'')+'>'+b+'</option>').join('')+'</optgroup>').join('');
 }
 function holidayCardHTML(){
   const e=(S.overall.additionalCategories||[]).find(x=>isHolidayName(x.name)&&!x.archived);
@@ -3984,17 +3999,14 @@ function holidayCardHTML(){
   const pot=calcAMBalance(e.name),started=parseFloat(e.startingBalance)||0;
   const acc=holidayTxs(e,['accepted']);
   const inFlight=holidayTxs(e,['pending','reviewed']).reduce((a,t)=>a+(t.amount||0),0);
-  const gross=acc.filter(t=>t.amount>0).reduce((a,t)=>a+t.amount,0);
-  const settled=-acc.filter(t=>t.amount<0).reduce((a,t)=>a+t.amount,0);
-  const rows=holidayBuckets().map(b=>{
-    const bt=acc.filter(t=>holidayBucketOf(t,e.name)===b);
-    const g=bt.filter(t=>t.amount>0).reduce((a,t)=>a+t.amount,0);
-    const st=-bt.filter(t=>t.amount<0).reduce((a,t)=>a+t.amount,0);
-    return{b,g,st,net:g-st};
-  });
+  const sumPos=l=>l.filter(t=>t.amount>0).reduce((a,t)=>a+t.amount,0);
+  const sumNeg=l=>-l.filter(t=>t.amount<0).reduce((a,t)=>a+t.amount,0);
+  const gross=sumPos(acc),settled=sumNeg(acc);
+  const netSpend=gross-settled,overPot=Math.max(0,netSpend-started),coveredByPot=Math.min(Math.max(netSpend,0),started);
+  const unsortedAcc=acc.filter(t=>!holidayIsSorted(t,e)).reduce((a,t)=>a+t.amount,0);
   let h='<div style="margin-top:14px;padding:12px;border:1.5px solid var(--green);border-radius:var(--radius);background:var(--surface)">';
   h+='<div style="display:flex;justify-content:space-between;align-items:baseline"><div style="font-size:15px;font-weight:700">🏖 '+e.name+' breakdown</div><div style="font-size:11px;color:var(--text2)">Pot left: <strong style="color:'+(pot<0?'var(--red)':'var(--green)')+'">'+fmtS(pot)+'</strong> of '+fmt(started)+'</div></div>';
-  const netSpend=gross-settled,overPot=Math.max(0,netSpend-started),coveredByPot=Math.min(Math.max(netSpend,0),started);
+  h+='<div style="font-size:11px;color:var(--text2);margin-top:2px">One pot shared by '+holidayTripsOf(e).map(t=>t+' Holiday').join(' and ')+'</div>';
   h+='<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:8px 0">'
     +'<div class="stat"><div class="stat-label">Total spent</div><div style="font-weight:700">'+fmt(gross)+'</div></div>'
     +'<div class="stat"><div class="stat-label">Settled to budgets</div><div style="font-weight:700">−'+fmt(settled)+'</div></div>'
@@ -4002,19 +4014,28 @@ function holidayCardHTML(){
     +'<div class="stat"><div class="stat-label">Over pot</div><div style="font-weight:700;color:'+(overPot>0?'var(--red)':'var(--text2)')+'">'+fmt(overPot)+'</div></div></div>';
   if(overPot>0)h+='<div style="font-size:12px;color:var(--red);background:var(--rl);padding:6px 8px;border-radius:var(--radius-sm);margin-bottom:8px">Over the '+fmt(started)+' pot by '+fmt(overPot)+' — counts as overspend on top of the yearly budget.</div>';
   if(Math.abs(inFlight)>0.004)h+='<div style="font-size:11px;color:var(--text2);margin-bottom:8px">Plus '+fmtS(inFlight)+' not yet finalised (not in the pot until you finalise).</div>';
-  rows.forEach(r=>{
-    const sub=[];
-    if(r.st>0)sub.push('spent '+fmt(r.g)+' · settled −'+fmt(r.st));
-    h+='<div style="display:flex;justify-content:space-between;padding:7px 0;border-top:1px solid var(--border);font-size:13px"><div><div style="font-weight:600">'+r.b+'</div>'+(sub.length?'<div style="font-size:11px;color:var(--text2)">'+sub.join(' · ')+'</div>':'')+'</div><div style="font-weight:700">'+fmtS(r.net)+'</div></div>';
+  // One area per trip
+  holidayTripsOf(e).forEach(tr=>{
+    const tt=acc.filter(t=>holidayParse(t,e.name).trip===tr&&holidayIsSorted(t,e));
+    const tg=sumPos(tt),ts=sumNeg(tt);
+    h+='<div style="margin-top:8px;padding:10px;background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius-sm)">';
+    h+='<div style="display:flex;justify-content:space-between;align-items:baseline"><div style="font-size:14px;font-weight:700">'+tr+' Holiday</div><div style="font-weight:700">'+fmtS(tg-ts)+'</div></div>';
+    if(holidayIsFlat(tr))h+='<div style="font-size:11px;color:var(--text2);margin-top:2px">'+(ts>0?'spent '+fmt(tg)+' · settled −'+fmt(ts):'All spending in one category')+'</div>';
+    else holidayBuckets().forEach(b=>{
+      const bt=tt.filter(t=>holidayParse(t,e.name).bucket===b);
+      const g=sumPos(bt),st=sumNeg(bt);
+      h+='<div style="display:flex;justify-content:space-between;padding:6px 0;border-top:1px solid var(--border);font-size:13px"><div><div style="font-weight:600">'+b+'</div>'+(st>0?'<div style="font-size:11px;color:var(--text2)">spent '+fmt(g)+' · settled −'+fmt(st)+'</div>':'')+'</div><div style="font-weight:700">'+fmtS(g-st)+'</div></div>';
+    });
+    h+='</div>';
   });
-  // Transactions tagged just "Holiday" (no bucket) — let the user sort them in one place
-  const unsorted=S.transactions.filter(t=>isAMCat(t.category)&&t.subcat===e.name&&t.source!=='holiday-settle').sort((a,b)=>b.date.localeCompare(a.date));
+  // Holiday transactions not yet placed in a trip + bucket
+  const unsorted=S.transactions.filter(t=>isAMCat(t.category)&&amSubMatch(t.subcat,e.name)&&t.source!=='holiday-settle'&&!holidayIsSorted(t,e)).sort((a,b)=>b.date.localeCompare(a.date));
   if(unsorted.length){
     const esc=x=>String(x||'').replace(/&/g,'&amp;').replace(/</g,'&lt;');
-    h+='<div style="margin-top:10px;padding:8px;background:var(--al);border-radius:var(--radius-sm)"><div style="font-size:12px;font-weight:700;margin-bottom:2px">Not sorted into a bucket yet ('+unsorted.length+')</div><div style="font-size:11px;color:var(--text2);margin-bottom:6px">These count as Other until you pick a bucket.</div>';
+    h+='<div style="margin-top:10px;padding:8px;background:var(--al);border-radius:var(--radius-sm)"><div style="font-size:12px;font-weight:700;margin-bottom:2px">Not sorted into a trip and bucket yet ('+unsorted.length+')</div><div style="font-size:11px;color:var(--text2);margin-bottom:6px">They still count against the pot'+(Math.abs(unsortedAcc)>0.004?' ('+fmtS(unsortedAcc)+' so far)':'')+'. Pick where each belongs.</div>';
     unsorted.forEach(t=>{
       h+='<div style="display:flex;align-items:center;gap:6px;padding:5px 0;border-top:1px solid var(--border);font-size:12px"><div style="flex:1;min-width:0"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(t.description)+'</div><div style="font-size:10px;color:var(--text2)">'+fmtDate(t.date)+' · '+fmtS(t.amount)+(t.status!=='accepted'?' · '+t.status:'')+'</div></div>'
-        +'<select onchange="holidaySetBucket(\''+t.id+'\',this.value)" style="font-size:12px;padding:4px;max-width:120px"><option value="">Pick…</option>'+holidayBuckets().map(b=>'<option value="'+b+'">'+b+'</option>').join('')+'</select></div>';
+        +'<select onchange="holidaySetBucket(\''+t.id+'\',this.value)" style="font-size:12px;padding:4px;max-width:150px"><option value="">Pick…</option>'+holidayOptions(e,'')+'</select></div>';
     });
     h+='</div>';
   }
@@ -4023,12 +4044,12 @@ function holidayCardHTML(){
   h+='<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)"><div style="font-size:12px;font-weight:700;margin-bottom:6px">⇄ Settle to a normal budget</div>';
   h+='<div style="font-size:11px;color:var(--text2);margin-bottom:6px">Charges the budget (dated today) and gives the same amount back to the Holiday pot (or reduces the overspend). Your original transactions are untouched.</div>';
   h+='<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px">';
-  h+='<select id="hs-bucket" onchange="hsDefaults()" style="font-size:12px;padding:6px">'+rows.map(r=>'<option value="'+r.b+'">'+r.b+' ('+fmt(r.net)+')</option>').join('')+'</select>';
+  h+='<select id="hs-bucket" onchange="hsDefaults()" style="font-size:12px;padding:6px">'+holidayOptions(e,'')+'</select>';
   h+='<select id="hs-budget" style="font-size:12px;padding:6px">'+budgets.map(n=>'<option value="'+n+'">'+n+'</option>').join('')+'</select></div>';
   h+='<div style="display:flex;gap:6px"><input type="number" id="hs-amt" step="0.01" min="0" placeholder="Amount" style="flex:1;font-size:12px;padding:6px"><button class="btn btn-sm btn-primary" onclick="applyHolidaySettle()">Settle</button></div></div>';
   // Existing settlements (undo)
   const groups={};
-  S.transactions.filter(t=>t.source==='holiday-settle'&&t.category==='Additional Money').forEach(t=>{groups[t.notes]=t;});
+  S.transactions.filter(t=>t.source==='holiday-settle'&&isAMCat(t.category)).forEach(t=>{groups[t.notes]=t;});
   const gl=Object.values(groups);
   if(gl.length){
     h+='<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border)"><div style="font-size:12px;font-weight:700;margin-bottom:4px">Settlements</div>';
@@ -4037,7 +4058,7 @@ function holidayCardHTML(){
     });
     h+='</div>';
   }
-  h+='<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border)"><button class="btn btn-sm" style="width:100%;color:var(--text2)" onclick="archiveHoliday()">📦 Archive '+e.name+' (trip finished)</button></div>';
+  h+='<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border)"><button class="btn btn-sm" style="width:100%;color:var(--text2)" onclick="archiveHoliday()">📦 Archive '+e.name+' (trips finished)</button></div>';
   return h+'</div>';
 }
 function archiveHoliday(){
@@ -4052,30 +4073,32 @@ function restoreAMExtra(i){
   e.archived=false;delete e.archivedDate;
   saveS();renderAMBody();
 }
-function holidaySetBucket(id,bucket){
-  if(!bucket)return;
+function holidaySetBucket(id,val){
+  if(!val)return;
   const e=(S.overall.additionalCategories||[]).find(x=>isHolidayName(x.name)&&!x.archived);if(!e)return;
   const t=S.transactions.find(x=>x.id===id);if(!t)return;
-  t.subcat=e.name+HOLIDAY_SEP+bucket;
+  const[tr,b]=val.split('|');
+  t.subcat=e.name+HOLIDAY_SEP+tr+(b?HOLIDAY_SEP+b:'');
   saveS();renderAMBody();
 }
 function hsDefaults(){
-  const b=document.getElementById('hs-bucket')?.value,sel=document.getElementById('hs-budget');
+  const b=(document.getElementById('hs-bucket')?.value||'').split('|')[1],sel=document.getElementById('hs-budget');
   if(!b||!sel)return;
   const map={Food:'Food',Petrol:'Petrol',Activities:'Entertainment'};
   if(map[b]&&[...sel.options].some(o=>o.value===map[b]))sel.value=map[b];
 }
 function applyHolidaySettle(){
   const e=(S.overall.additionalCategories||[]).find(x=>isHolidayName(x.name)&&!x.archived);if(!e)return;
-  const bucket=document.getElementById('hs-bucket')?.value,budget=document.getElementById('hs-budget')?.value;
+  const val=document.getElementById('hs-bucket')?.value||'',budget=document.getElementById('hs-budget')?.value;
+  const[trip,bucket]=val.split('|');
   const amt=parseFloat(parseFloat(document.getElementById('hs-amt')?.value).toFixed(2));
-  if(!bucket||!budget||!(amt>0)){alert('Pick a bucket, a budget and an amount.');return;}
-  const bt=holidayTxs(e,['accepted']).filter(t=>holidayBucketOf(t,e.name)===bucket);
+  if(!trip||(!bucket&&!holidayIsFlat(trip))||!budget||!(amt>0)){alert('Pick a trip and bucket, a budget and an amount.');return;}
+  const bt=holidayTxs(e,['accepted']).filter(t=>{const p=holidayParse(t,e.name);return p.trip===trip&&p.bucket===bucket;});
   const net=bt.reduce((a,t)=>a+(t.amount||0),0);
-  if(amt>net+0.004){alert('Only '+fmt(Math.max(0,net))+' is unsettled in '+bucket+'.');return;}
+  if(amt>net+0.004){alert('Only '+fmt(Math.max(0,net))+' is unsettled in '+trip+(bucket?' · '+bucket:'')+'.');return;}
   const sid='holiday-settle:'+Date.now(),date=localISODate();
-  S.transactions.push({id:'hs_'+Date.now()+'_a',date,description:bucket+' → '+budget,amount:-amt,category:'Additional Money',subcat:e.name+HOLIDAY_SEP+bucket,method:'transfer',notes:sid,status:'accepted',source:'holiday-settle'});
-  S.transactions.push({id:'hs_'+Date.now()+'_b',date,description:'Holiday '+bucket+' settled to budget',amount:amt,category:budget,subcat:'',method:'transfer',notes:sid,status:'accepted',source:'holiday-settle'});
+  S.transactions.push({id:'hs_'+Date.now()+'_a',date,description:trip+(bucket?' '+bucket:'')+' → '+budget,amount:-amt,category:'Additional Money',subcat:e.name+HOLIDAY_SEP+trip+(bucket?HOLIDAY_SEP+bucket:''),method:'transfer',notes:sid,status:'accepted',source:'holiday-settle'});
+  S.transactions.push({id:'hs_'+Date.now()+'_b',date,description:'Holiday '+trip+(bucket?' '+bucket:'')+' settled to budget',amount:amt,category:budget,subcat:'',method:'transfer',notes:sid,status:'accepted',source:'holiday-settle'});
   saveS();renderAMBody();
 }
 function undoHolidaySettle(sid){
