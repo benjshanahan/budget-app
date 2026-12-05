@@ -1384,7 +1384,7 @@ function renderOverall(){
     <div class="stat private-sensitive"><div class="stat-label">Target</div><div class="stat-value">$10,000</div></div>
     <div class="stat private-sensitive" style="cursor:pointer" onclick="if(!privateMode)openActualSavingsDetail()"><div class="stat-label">Actual savings ↗</div><div class="stat-value ${calcActualSavings()>=10000?'pos':'neg'}">${fmtS(calcActualSavings())}</div></div>
     <div class="stat private-sensitive" style="cursor:pointer" onclick="if(!privateMode)openModal('moneyOwedDetail')"><div class="stat-label">Money owed ↗</div><div class="stat-value pos">${fmt((S.moneyOwedItems||[]).reduce((a,o)=>a+o.amount,0)+getNegativeBudgets().reduce((a,b)=>a+b.amount,0))}</div></div>
-    <div class="stat private-sensitive" style="cursor:pointer" onclick="openAdditionalMoneyDetail()"><div class="stat-label">Additional ↗</div><div class="stat-value pos">${fmt(calcAMBalance('Renovations')+calcAMBalance('Maternity')+(S.overall.additionalCategories||[]).reduce((a,e)=>a+calcAMBalance(e.name),0))}</div></div>
+    <div class="stat private-sensitive" style="cursor:pointer" onclick="openAdditionalMoneyDetail()"><div class="stat-label">Additional ↗</div><div class="stat-value pos">${fmt(calcAMBalance('Renovations')+calcAMBalance('Maternity')+(S.overall.additionalCategories||[]).reduce((a,e)=>a+(e.archived?0:calcAMBalance(e.name)),0))}</div></div>
     <div class="stat" style="grid-column:1/-1">
       <div class="stat-label">Budget year progress</div>
       <div style="position:relative;height:20px;background:var(--surface2);border-radius:var(--radius-sm);overflow:hidden;margin-top:6px;border:1px solid var(--border)">
@@ -1508,7 +1508,7 @@ function renderTxList(){
     if(cf==='NDIS'){
       definedSubs=NDIS_CATS.map(c=>c.name);
     } else if(cf==='Additional Money'){
-      definedSubs=['Renovations','Maternity',...(S.overall?.additionalCategories||[]).map(e=>e.name)];
+      definedSubs=amSubList(null,true);
     } else if(cf){
       const catDef=CATS.find(c=>c.name===cf);
       definedSubs=catDef?.subs||null;
@@ -2095,7 +2095,7 @@ function openTxDetail(id){
       <div class="field"><label>Category</label><select id="edit-cat" onchange="updateEditSubcat();toggleEditSplit(this.value)"><option value="Split">⇄ Split transaction</option>${CATS.filter(c=>!c.specialAction&&!c.noGrid).map(c=>c.name).sort().map(n=>'<option value="'+n+'"'+(n===tx.category?' selected':'')+'>'+n+'</option>').join('')}<option value="Other"${tx.category==='Other'?' selected':''}>Other</option><option value="NDIS"${tx.category==='NDIS'?' selected':''}>🏥 NDIS</option><option value="Additional Money"${tx.category==='Additional Money'?' selected':''}>💰 Additional Money</option><option value="➕ Add to Cash Savings"${tx.category==='➕ Add to Cash Savings'?' selected':''}>➕ Add to Cash Savings</option><option value="💰 Add to Money Owed"${tx.category==='💰 Add to Money Owed'?' selected':''}>💰 Add to Money Owed</option></select></div>
       <div class="field"><label>Date</label><input type="date" id="fix-date" value="${tx.date}"></div>
     </div>
-    <div id="edit-subcat-wrap" class="field" style="${csvSplitSubs(tx.category)?'':'display:none'}"><label>Sub-category</label><select id="edit-subcat">${csvSplitSubs(tx.category)?csvSplitSubs(tx.category).map(s=>'<option value="'+s+'"'+(s===tx.subcat?' selected':'')+'>'+s+'</option>').join(''):''}</select></div>
+    <div id="edit-subcat-wrap" class="field" style="${csvSplitSubs(tx.category)?'':'display:none'}"><label>Sub-category</label><select id="edit-subcat">${csvSplitSubs(tx.category,tx.subcat)?csvSplitSubs(tx.category,tx.subcat).map(s=>'<option value="'+s+'"'+(s===tx.subcat?' selected':'')+'>'+s+'</option>').join(''):''}</select></div>
     ${tx.notes?'<div class="field"><label>Notes</label><input type="text" id="edit-notes" value="'+tx.notes+'" style="width:100%"></div>':''}
     <div id="edit-split-area" style="display:none;margin-bottom:12px">
       <div style="font-size:11px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px">Split into</div>
@@ -3324,7 +3324,7 @@ function openCSVReview(data){
             +'<div><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Category</div><select onchange="'+miPath+'.category=this.value;openCSVReview(S.csvPending)" style="width:100%;font-size:12px;padding:6px 4px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)">'+CATS.filter(c=>!c.specialAction&&!c.noGrid).map(c=>'<option value="'+c.name+'"'+(c.name===mt.category?' selected':'')+'>'+c.name+'</option>').join('')+'<option value="Other"'+(mt.category==='Other'?' selected':'')+'>Other</option><option value="NDIS"'+(mt.category==='NDIS'?' selected':'')+'>🏥 NDIS</option><option value="Additional Money"'+(mt.category==='Additional Money'?' selected':'')+'>💰 Additional Money</option><option value="💰 Add to Money Owed"'+(mt.category==='💰 Add to Money Owed'?' selected':'')+'>💰 Money Owed</option></select></div>'
             +'<div><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Amount ($)</div><input type="number" value="'+mt.amount+'" step="0.01" onchange="'+miPath+'.amount=parseFloat(this.value)" style="width:75px;font-size:12px;padding:6px 4px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)"></div>'
             +'</div>'
-            +(()=>{const catName=mt.category||'';const cat=CATS.find(c=>c.name===catName);const additionalSubs=['Renovations','Maternity',...(S.overall?.additionalCategories||[]).map(e=>e.name)];const subs=cat?.subs||(catName==='Additional Money'?additionalSubs:(catName==='Renovations'||catName==='Maternity')?null:null);return subs?'<div style="margin-bottom:6px"><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Sub-category</div><select onchange="'+miPath+'.subcat=this.value" style="width:100%;font-size:12px;padding:6px 4px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)"><option value="">-- Select --</option>'+subs.map(s=>'<option value="'+s+'"'+(s===mt.subcat?' selected':'')+'>'+s+'</option>').join('')+'</select></div>':''})()
+            +(()=>{const catName=mt.category||'';const cat=CATS.find(c=>c.name===catName);const additionalSubs=amSubList();const subs=cat?.subs||(catName==='Additional Money'?additionalSubs:(catName==='Renovations'||catName==='Maternity')?null:null);return subs?'<div style="margin-bottom:6px"><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Sub-category</div><select onchange="'+miPath+'.subcat=this.value" style="width:100%;font-size:12px;padding:6px 4px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)"><option value="">-- Select --</option>'+subs.map(s=>'<option value="'+s+'"'+(s===mt.subcat?' selected':'')+'>'+s+'</option>').join('')+'</select></div>':''})()
             +'<div><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Description</div><input type="text" value="'+mt.description+'" onchange="'+miPath+'.description=this.value" style="width:100%;font-size:12px;padding:6px 8px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)"></div>'
             +'</div>';
         }).join('')
@@ -3384,7 +3384,7 @@ function openCSVReview(data){
       const getSubOpts=(catName,selVal)=>{
         let subs=[];
         if(catName==='Bills'||catName==='Presents'){const c=CATS.find(x=>x.name===catName);subs=c?.subs||[];}
-        else if(['Additional','Additional Money'].includes(catName)){subs=['Renovations','Maternity',...(S.overall?.additionalCategories||[]).map(e=>e.name)];}
+        else if(['Additional','Additional Money'].includes(catName)){subs=amSubList();}
         if(!subs.length)return'';
         return'<div style="margin-bottom:6px"><label style="font-size:11px;color:var(--text2)">Sub-category</label><select id="um-sub-'+i+'" onchange="S.csvPending.unmatchedManual['+i+'].subcat=this.value" style="width:100%;font-size:12px;padding:4px 6px"><option value="">-- Select --</option>'+subs.map(s=>'<option value="'+s+'"'+(s===selVal?' selected':'')+'>'+s+'</option>').join('')+'</select></div>';
       };
@@ -3395,7 +3395,7 @@ function openCSVReview(data){
         return;
       }
       const cat2=CATS.find(c=>c.name===t.category);
-      const amSubs2=['Renovations','Maternity',...(S.overall?.additionalCategories||[]).map(e=>e.name)];
+      const amSubs2=amSubList();
       const subs2=cat2?.subs||(t.category==='Additional Money'?amSubs2:null);
       const subHtml2=subs2?'<div style="margin-bottom:6px"><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Sub-category</div><select onchange="S.csvPending.unmatchedManual['+i+'].subcat=this.value" style="width:100%;font-size:12px;padding:6px 4px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)"><option value="">-- Select --</option>'+subs2.map(s=>'<option value="'+s+'"'+(s===t.subcat?' selected':'')+'>'+s+'</option>').join('')+'</select></div>':'';
       html+='<div style="border:1px solid #E8C060;border-radius:12px;padding:12px;margin-bottom:8px;background:var(--al)">'
@@ -3610,7 +3610,7 @@ function deleteFromCSVReview(type, idx){
 }
 function renderCSVSubcatNamed(key,catName,selected){
   const cat=CATS.find(c=>c.name===catName);
-  const amSubs=['Renovations','Maternity',...(S.overall?.additionalCategories||[]).map(e=>e.name)];
+  const amSubs=amSubList();
   const subs=cat?.subs||(catName==='Additional Money'?amSubs:null);
   if(!subs)return'';
   return'<div style="margin-bottom:6px"><div style="font-size:11px;color:var(--text-secondary);margin-bottom:3px">Sub-category</div><select onchange="updateSubcatValue(\''+key+'\',this.value)" style="width:100%;font-size:12px;padding:6px 4px;border-radius:var(--radius);border:0.5px solid var(--border);background:var(--surface);color:var(--text-primary)"><option value="">-- Select --</option>'+subs.map(s=>'<option value="'+s+'"'+(s===selected?' selected':'')+'>'+s+'</option>').join('')+'</select></div>';
@@ -3690,10 +3690,10 @@ function syncCSVSplitRowsToData(key){
   });
   item.splitRows=splitRows;
 }
-function csvSplitSubs(catName){
+function csvSplitSubs(catName,keep){
   const cat=CATS.find(c=>c.name===catName);
   if(cat?.subs)return cat.subs;
-  if(catName==='Additional Money')return['Renovations','Maternity',...(S.overall?.additionalCategories||[]).map(e=>e.name)];
+  if(catName==='Additional Money')return amSubList(keep);
   return null;
 }
 function csvSplitCatChanged(sel,key){
@@ -3943,6 +3943,124 @@ function openAdditionalMoneyDetail(){
   }
   openModal('additionalMoney');
 }
+// ─── HOLIDAY SUB-BUDGETS ──────────────────────────────────────────────────────
+// "Holiday" (a custom Additional Money category) is split into buckets. A
+// bucket is stored in the transaction's subcat as "Holiday › Food" etc., so
+// every existing sub-category picker/filter works with no extra field.
+function holidayBuckets(){return['Accommodation','Food','Petrol','Activities','Cubby','Other'];}
+function isHolidayName(n){return String(n||'').trim().toLowerCase().startsWith('holiday');}
+const HOLIDAY_SEP=' › ';
+function amSubList(keep,all){
+  const out=['Renovations','Maternity'];
+  (S.overall?.additionalCategories||[]).forEach(e=>{
+    if(e.archived&&!all)return;
+    if(isHolidayName(e.name))holidayBuckets().forEach(b=>out.push(e.name+HOLIDAY_SEP+b));
+    else out.push(e.name);
+  });
+  // An existing transaction in an archived category keeps its value when edited
+  if(keep&&!out.includes(keep))out.push(keep);
+  return out;
+}
+function amSubMatch(subcat,subName){
+  if(subcat===subName)return true;
+  return isHolidayName(subName)&&typeof subcat==='string'&&subcat.startsWith(subName+HOLIDAY_SEP);
+}
+function holidayBucketOf(t,holName){
+  const sc=t.subcat||'';
+  return sc.startsWith(holName+HOLIDAY_SEP)?sc.slice((holName+HOLIDAY_SEP).length):'Other';
+}
+function holidayTxs(e,statuses){
+  return S.transactions.filter(t=>
+    (t.category==='Additional Money'||t.category==='Additional'||t.category==='💰 Additional')&&
+    amSubMatch(t.subcat,e.name)&&statuses.includes(t.status)&&(!e.dateAdded||t.date>=e.dateAdded));
+}
+function holidayCardHTML(){
+  const e=(S.overall.additionalCategories||[]).find(x=>isHolidayName(x.name)&&!x.archived);
+  if(!e)return'';
+  const pot=calcAMBalance(e.name),started=parseFloat(e.startingBalance)||0;
+  const acc=holidayTxs(e,['accepted']);
+  const inFlight=holidayTxs(e,['pending','reviewed']).reduce((a,t)=>a+(t.amount||0),0);
+  const gross=acc.filter(t=>t.amount>0).reduce((a,t)=>a+t.amount,0);
+  const settled=-acc.filter(t=>t.amount<0).reduce((a,t)=>a+t.amount,0);
+  const rows=holidayBuckets().map(b=>{
+    const bt=acc.filter(t=>holidayBucketOf(t,e.name)===b);
+    const g=bt.filter(t=>t.amount>0).reduce((a,t)=>a+t.amount,0);
+    const st=-bt.filter(t=>t.amount<0).reduce((a,t)=>a+t.amount,0);
+    return{b,g,st,net:g-st};
+  });
+  let h='<div style="margin-top:14px;padding:12px;border:1.5px solid var(--green);border-radius:var(--radius);background:var(--surface)">';
+  h+='<div style="display:flex;justify-content:space-between;align-items:baseline"><div style="font-size:15px;font-weight:700">🏖 '+e.name+' breakdown</div><div style="font-size:11px;color:var(--text2)">Pot left: <strong style="color:'+(pot<0?'var(--red)':'var(--green)')+'">'+fmtS(pot)+'</strong> of '+fmt(started)+'</div></div>';
+  const netSpend=gross-settled,overPot=Math.max(0,netSpend-started),coveredByPot=Math.min(Math.max(netSpend,0),started);
+  h+='<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:8px 0">'
+    +'<div class="stat"><div class="stat-label">Total spent</div><div style="font-weight:700">'+fmt(gross)+'</div></div>'
+    +'<div class="stat"><div class="stat-label">Settled to budgets</div><div style="font-weight:700">−'+fmt(settled)+'</div></div>'
+    +'<div class="stat"><div class="stat-label">Covered by pot</div><div style="font-weight:700;color:var(--green)">'+fmt(coveredByPot)+'</div></div>'
+    +'<div class="stat"><div class="stat-label">Over pot</div><div style="font-weight:700;color:'+(overPot>0?'var(--red)':'var(--text2)')+'">'+fmt(overPot)+'</div></div></div>';
+  if(overPot>0)h+='<div style="font-size:12px;color:var(--red);background:var(--rl);padding:6px 8px;border-radius:var(--radius-sm);margin-bottom:8px">Over the '+fmt(started)+' pot by '+fmt(overPot)+' — counts as overspend on top of the yearly budget.</div>';
+  if(Math.abs(inFlight)>0.004)h+='<div style="font-size:11px;color:var(--text2);margin-bottom:8px">Plus '+fmtS(inFlight)+' not yet finalised (not in the pot until you finalise).</div>';
+  rows.forEach(r=>{
+    const sub=[];
+    if(r.st>0)sub.push('spent '+fmt(r.g)+' · settled −'+fmt(r.st));
+    h+='<div style="display:flex;justify-content:space-between;padding:7px 0;border-top:1px solid var(--border);font-size:13px"><div><div style="font-weight:600">'+r.b+'</div>'+(sub.length?'<div style="font-size:11px;color:var(--text2)">'+sub.join(' · ')+'</div>':'')+'</div><div style="font-weight:700">'+fmtS(r.net)+'</div></div>';
+  });
+  // Settle form
+  const budgets=CATS.filter(c=>!c.specialAction&&!c.noGrid&&!c.isSpending&&!c.isRenovations).map(c=>c.name);
+  h+='<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)"><div style="font-size:12px;font-weight:700;margin-bottom:6px">⇄ Settle to a normal budget</div>';
+  h+='<div style="font-size:11px;color:var(--text2);margin-bottom:6px">Charges the budget (dated today) and gives the same amount back to the Holiday pot (or reduces the overspend). Your original transactions are untouched.</div>';
+  h+='<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px">';
+  h+='<select id="hs-bucket" onchange="hsDefaults()" style="font-size:12px;padding:6px">'+rows.map(r=>'<option value="'+r.b+'">'+r.b+' ('+fmt(r.net)+')</option>').join('')+'</select>';
+  h+='<select id="hs-budget" style="font-size:12px;padding:6px">'+budgets.map(n=>'<option value="'+n+'">'+n+'</option>').join('')+'</select></div>';
+  h+='<div style="display:flex;gap:6px"><input type="number" id="hs-amt" step="0.01" min="0" placeholder="Amount" style="flex:1;font-size:12px;padding:6px"><button class="btn btn-sm btn-primary" onclick="applyHolidaySettle()">Settle</button></div></div>';
+  // Existing settlements (undo)
+  const groups={};
+  S.transactions.filter(t=>t.source==='holiday-settle'&&t.category==='Additional Money').forEach(t=>{groups[t.notes]=t;});
+  const gl=Object.values(groups);
+  if(gl.length){
+    h+='<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border)"><div style="font-size:12px;font-weight:700;margin-bottom:4px">Settlements</div>';
+    gl.sort((a,b)=>b.date.localeCompare(a.date)).forEach(t=>{
+      h+='<div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;padding:3px 0"><span>'+fmtDate(t.date)+' · '+t.description+'</span><span><strong>'+fmt(t.amount)+'</strong> <a href="#" style="color:var(--red);margin-left:6px" onclick="event.preventDefault();undoHolidaySettle(\''+t.notes+'\')">undo</a></span></div>';
+    });
+    h+='</div>';
+  }
+  h+='<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border)"><button class="btn btn-sm" style="width:100%;color:var(--text2)" onclick="archiveHoliday()">📦 Archive '+e.name+' (trip finished)</button></div>';
+  return h+'</div>';
+}
+function archiveHoliday(){
+  const e=(S.overall.additionalCategories||[]).find(x=>isHolidayName(x.name)&&!x.archived);if(!e)return;
+  const bal=calcAMBalance(e.name);
+  if(!confirm('Archive '+e.name+'?\n\nFinal pot balance: '+fmtS(bal)+'\nIt will stop appearing in category pickers and in the Additional total. All its transactions are kept, and you can restore it any time.'))return;
+  e.archived=true;e.archivedDate=localISODate();
+  saveS();renderAMBody();
+}
+function restoreAMExtra(i){
+  const e=(S.overall.additionalCategories||[])[i];if(!e)return;
+  e.archived=false;delete e.archivedDate;
+  saveS();renderAMBody();
+}
+function hsDefaults(){
+  const b=document.getElementById('hs-bucket')?.value,sel=document.getElementById('hs-budget');
+  if(!b||!sel)return;
+  const map={Food:'Food',Petrol:'Petrol',Activities:'Entertainment'};
+  if(map[b]&&[...sel.options].some(o=>o.value===map[b]))sel.value=map[b];
+}
+function applyHolidaySettle(){
+  const e=(S.overall.additionalCategories||[]).find(x=>isHolidayName(x.name)&&!x.archived);if(!e)return;
+  const bucket=document.getElementById('hs-bucket')?.value,budget=document.getElementById('hs-budget')?.value;
+  const amt=parseFloat(parseFloat(document.getElementById('hs-amt')?.value).toFixed(2));
+  if(!bucket||!budget||!(amt>0)){alert('Pick a bucket, a budget and an amount.');return;}
+  const bt=holidayTxs(e,['accepted']).filter(t=>holidayBucketOf(t,e.name)===bucket);
+  const net=bt.reduce((a,t)=>a+(t.amount||0),0);
+  if(amt>net+0.004){alert('Only '+fmt(Math.max(0,net))+' is unsettled in '+bucket+'.');return;}
+  const sid='holiday-settle:'+Date.now(),date=localISODate();
+  S.transactions.push({id:'hs_'+Date.now()+'_a',date,description:bucket+' → '+budget,amount:-amt,category:'Additional Money',subcat:e.name+HOLIDAY_SEP+bucket,method:'transfer',notes:sid,status:'accepted',source:'holiday-settle'});
+  S.transactions.push({id:'hs_'+Date.now()+'_b',date,description:'Holiday '+bucket+' settled to budget',amount:amt,category:budget,subcat:'',method:'transfer',notes:sid,status:'accepted',source:'holiday-settle'});
+  saveS();renderAMBody();
+}
+function undoHolidaySettle(sid){
+  if(!confirm('Undo this settlement? The budget charge and the Holiday refund will both be removed.'))return;
+  S.transactions=S.transactions.filter(t=>!(t.source==='holiday-settle'&&t.notes===sid));
+  saveS();renderAMBody();
+}
 function calcAMBalance(subName){
   const additionalAliases=['Additional','Additional Money','Renovations','💰 Additional'];
   let dateAdded='';
@@ -3951,7 +4069,7 @@ function calcAMBalance(subName){
   else{const e=(S.overall.additionalCategories||[]).find(e=>e.name===subName);dateAdded=e?.dateAdded||'';}
   const spent=S.transactions.filter(t=>
     (additionalAliases.includes(t.category)||t.category?.includes('Additional'))&&
-    t.subcat===subName&&t.status==='accepted'&&
+    amSubMatch(t.subcat,subName)&&t.status==='accepted'&&
     (!dateAdded||t.date>=dateAdded)
   ).reduce((a,t)=>a+(t.amount||0),0);
   let starting=0;
@@ -3972,6 +4090,8 @@ function renderAMBody(){
     {key:'mat',name:'Maternity',balance:calcAMBalance('Maternity'),startingBalance:parseFloat(S.overall.maternityStarting)||0,dateAdded:S.overall.maternityDate||''},
     ...extras.map((e,i)=>({key:'extra_'+i,name:e.name,balance:calcAMBalance(e.name),startingBalance:parseFloat(e.startingBalance)||0,dateAdded:e.dateAdded||'',extra:true,idx:i}))
   ];
+  const archivedList=allCats.filter(c=>c.extra&&extras[c.idx]?.archived);
+  for(let k=allCats.length-1;k>=0;k--){if(allCats[k].extra&&extras[allCats[k].idx]?.archived)allCats.splice(k,1);}
   const total=allCats.reduce((a,c)=>a+c.balance,0);
   let html='<div style="font-size:12px;color:var(--text2);margin-bottom:10px;text-align:right">Total: <strong style="color:var(--green)">'+fmt(total)+'</strong></div>';
   html+='<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:4px">';
@@ -3979,7 +4099,7 @@ function renderAMBody(){
     html+='<div class="stat" style="cursor:pointer;position:relative" onclick="editAMTile(\''+c.key+'\')">'
       +'<div class="stat-label">'+c.name+(c.extra?' <span style="font-size:10px;color:var(--red);cursor:pointer" onclick="event.stopPropagation();removeAMExtra('+c.idx+')">✕</span>':'')+'</div>'
       +'<div id="am-tile-'+c.key+'">'
-      +'<div class="stat-value pos">'+fmt(c.balance)+'</div>'
+      +'<div class="stat-value '+(c.balance<0?'neg':'pos')+'">'+fmtS(c.balance)+'</div>'
       +(c.dateAdded?'<div style="font-size:10px;color:var(--text2);margin-top:2px">From '+fmtDate(c.dateAdded)+'</div>':'')
       +(c.startingBalance?'<div style="font-size:10px;color:var(--text2)">Started '+fmt(c.startingBalance)+'</div>':'')
       +'<div style="font-size:11px;color:var(--blue);margin-top:4px">Tap to edit</div>'
@@ -3997,7 +4117,7 @@ function renderAMBody(){
       +'</div>'
       +'</div>';
   });
-  html+='</div><button class="btn btn-sm" style="margin-top:10px;color:var(--blue);border-color:var(--blue)" onclick="addAMExtra()">+ Add category</button>';
+  html+='</div>'+holidayCardHTML()+(archivedList.length?'<div style="margin-top:12px;font-size:12px;color:var(--text2)"><div style="font-weight:700;margin-bottom:4px">Archived</div>'+archivedList.map(c=>'<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0"><span>'+c.name+' · final '+fmtS(c.balance)+'</span><a href="#" style="color:var(--blue)" onclick="event.preventDefault();restoreAMExtra('+c.idx+')">restore</a></div>').join('')+'</div>':'')+'<button class="btn btn-sm" style="margin-top:10px;color:var(--blue);border-color:var(--blue)" onclick="addAMExtra()">+ Add category</button>';
   const body=document.getElementById('am-body');
   if(body)body.innerHTML=html;
 }
@@ -4278,7 +4398,7 @@ function updateQTSubcat(){
         sel.innerHTML='<option value="">-- Select sub-category --</option>'+cat.subs.map(s=>'<option value="'+s+'">'+s+'</option>').join('');
       } else {wrap.style.display='none';}
     } else if(val==='Additional'||val==='Additional Money'){
-      const amSubs=['Renovations','Maternity',...(S.overall?.additionalCategories||[]).map(e=>e.name)];
+      const amSubs=amSubList();
       wrap.style.display='block';
       sel.innerHTML='<option value="">-- Select sub-category --</option>'+amSubs.map(s=>'<option value="'+s+'">'+s+'</option>').join('');
     } else {
@@ -4327,7 +4447,7 @@ function autoShowSplitSubcat(sel){
   if(!wrap||!subSel)return;
   const val=sel.value;
   const cat=CATS.find(c=>c.name===val);
-  const amSubs=['Renovations','Maternity',...(S.overall?.additionalCategories||[]).map(e=>e.name)];
+  const amSubs=amSubList();
   const subs=cat?.subs||(val==='Additional Money'?amSubs:null);
   if(subs){
     subSel.innerHTML='<option value="">-- Sub-category --</option>'+subs.map(s=>'<option value="'+s+'">'+s+'</option>').join('');
