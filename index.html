@@ -128,6 +128,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
 .bgray{background:var(--surface2);color:var(--text2);border:1px solid var(--border)}
 
 /* Modals */
+#modal-txDetail{z-index:250}
 .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:200;display:none;align-items:flex-start;justify-content:center;padding:2rem 1rem;overflow-y:auto;backdrop-filter:blur(2px)}
 .modal-overlay.open{display:flex}
 .modal{background:var(--surface);border-radius:var(--radius);width:100%;max-width:540px;padding:1.75rem;position:relative;margin:auto;box-shadow:var(--shadow-md)}
@@ -1543,7 +1544,21 @@ function renderTxList(){
   if(!txs.length){list.innerHTML='<div style="text-align:center;padding:2rem;color:var(--text2);font-size:13px">No transactions</div>';return;}
   list.innerHTML=txs.map(t=>`<div class="tx ${t.status}" onclick="openTxDetail('${t.id}')"><span class="tx-date">${fmtDate(t.date)}</span><span class="tx-desc">${t.description}${t.subcat?'<small>'+t.subcat+'</small>':''}${t.flag?'<small style="color:var(--red)">⚠ '+t.flag+'</small>':''}${t.status==='pending'?'<small style="color:var(--amber);font-weight:600">⏳ Pending review</small>':''}${t.status==='reviewed'?'<small style="color:var(--blue);font-weight:600">✓ Reviewed — pending finalisation</small>':''}</span><span class="tx-cat">${t.category}</span><span class="tx-amt ${t.amount<0?'pos':''}">${t.amount<0?'-':''}${fmt(Math.abs(t.amount))}</span></div>`).join('');
   const sel=document.getElementById('f-cat');
-  if(sel.options.length<=1)[...new Set(S.transactions.map(t=>t.category))].sort().forEach(c=>{const o=document.createElement('option');o.value=c;o.textContent=c;sel.appendChild(o);});
+  // Same categories, labels and order as the Add transaction list, then anything else
+  // that exists in the data (e.g. Tithing) so no transaction is ever hidden from the filter.
+  const base=[...CATS.filter(c=>!c.specialAction&&!c.noGrid).map(c=>c.name).sort().map(n=>[n,n]),
+    ['Other','Other'],['NDIS','🏥 NDIS'],['Additional Money','💰 Additional Money'],
+    ['➕ Add to Cash Savings','➕ Add to Cash Savings'],['💰 Add to Money Owed','💰 Add to Money Owed']];
+  const known=new Set(base.map(b=>b[0]));
+  const extra=[...new Set(S.transactions.map(t=>t.category))].filter(c=>c&&!known.has(c)).sort().map(c=>[c,c]);
+  const all=[...base,...extra];
+  const sig=JSON.stringify(all);
+  if(sel.dataset.sig!==sig){
+    const keepVal=sel.value;
+    sel.innerHTML='<option value="">All categories</option>'+all.map(([v,l])=>'<option value="'+v+'">'+l+'</option>').join('');
+    sel.dataset.sig=sig;
+    if(all.some(a=>a[0]===keepVal))sel.value=keepVal;
+  }
 }
 
 function renderWorkflow(){
@@ -3993,6 +4008,20 @@ function holidayOptions(e,selected){
     ?'<option value="'+tr+'|"'+(selected===tr+'|'?' selected':'')+'>'+tr+' Holiday</option>'
     :'<optgroup label="'+tr+' Holiday">'+holidayBuckets().map(b=>'<option value="'+tr+'|'+b+'"'+(selected===tr+'|'+b?' selected':'')+'>'+b+'</option>').join('')+'</optgroup>').join('');
 }
+window._hsOpen=window._hsOpen||{};
+function holidayToggle(key){window._hsOpen[key]=!window._hsOpen[key];renderAMBody();}
+// Every transaction (any status) for one trip/bucket, tappable to view or edit
+function holidayTxListHTML(e,tr,b){
+  const esc=x=>String(x||'').replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  const list=S.transactions.filter(t=>isAMCat(t.category)&&amSubMatch(t.subcat,e.name)&&(!e.dateAdded||t.date>=e.dateAdded)&&(()=>{const p=holidayParse(t,e.name);return p.trip===tr&&p.bucket===b;})())
+    .sort((a,c)=>c.date.localeCompare(a.date));
+  if(!list.length)return'<div style="font-size:11px;color:var(--text2);padding:6px 0 2px 14px">No transactions yet</div>';
+  return list.map(t=>{
+    const settle=t.source==='holiday-settle';
+    const note=settle?' · settled to budget':(t.status!=='accepted'?' · '+t.status:'');
+    return '<div '+(settle?'':'onclick="openTxDetail(\''+t.id+'\')" ')+'style="display:flex;justify-content:space-between;gap:8px;padding:5px 0 5px 14px;font-size:12px;border-top:1px dashed var(--border);'+(settle?'':'cursor:pointer')+'"><div style="min-width:0"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(t.description)+'</div><div style="font-size:10px;color:var(--text2)">'+fmtDate(t.date)+note+'</div></div><div style="font-weight:600;color:'+(t.amount<0?'var(--green)':'var(--text)')+'">'+fmtS(t.amount)+'</div></div>';
+  }).join('');
+}
 function holidayCardHTML(){
   const e=(S.overall.additionalCategories||[]).find(x=>isHolidayName(x.name)&&!x.archived);
   if(!e)return'';
@@ -4020,11 +4049,12 @@ function holidayCardHTML(){
     const tg=sumPos(tt),ts=sumNeg(tt);
     h+='<div style="margin-top:8px;padding:10px;background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius-sm)">';
     h+='<div style="display:flex;justify-content:space-between;align-items:baseline"><div style="font-size:14px;font-weight:700">'+tr+' Holiday</div><div style="font-weight:700">'+fmtS(tg-ts)+'</div></div>';
-    if(holidayIsFlat(tr))h+='<div style="font-size:11px;color:var(--text2);margin-top:2px">'+(ts>0?'spent '+fmt(tg)+' · settled −'+fmt(ts):'All spending in one category')+'</div>';
+    if(holidayIsFlat(tr)){const k=tr+'|',open=!!window._hsOpen[k];h+='<div onclick="holidayToggle(\''+k+'\')" style="font-size:11px;color:var(--text2);margin-top:2px;cursor:pointer"><span style="display:inline-block;width:14px;color:var(--text3)">'+(open?'▾':'▸')+'</span>'+(ts>0?'spent '+fmt(tg)+' · settled −'+fmt(ts):'Tap to see transactions')+'</div>'+(open?holidayTxListHTML(e,tr,''):'');}
     else holidayBuckets().forEach(b=>{
       const bt=tt.filter(t=>holidayParse(t,e.name).bucket===b);
       const g=sumPos(bt),st=sumNeg(bt);
-      h+='<div style="display:flex;justify-content:space-between;padding:6px 0;border-top:1px solid var(--border);font-size:13px"><div><div style="font-weight:600">'+b+'</div>'+(st>0?'<div style="font-size:11px;color:var(--text2)">spent '+fmt(g)+' · settled −'+fmt(st)+'</div>':'')+'</div><div style="font-weight:700">'+fmtS(g-st)+'</div></div>';
+      const k=tr+'|'+b,open=!!window._hsOpen[k];
+      h+='<div style="border-top:1px solid var(--border)"><div onclick="holidayToggle(\''+k.replace(/'/g,"\\'")+'\')" style="display:flex;justify-content:space-between;padding:6px 0;font-size:13px;cursor:pointer"><div><div style="font-weight:600"><span style="display:inline-block;width:14px;color:var(--text3)">'+(open?'▾':'▸')+'</span>'+b+'</div>'+(st>0?'<div style="font-size:11px;color:var(--text2);padding-left:14px">spent '+fmt(g)+' · settled −'+fmt(st)+'</div>':'')+'</div><div style="font-weight:700">'+fmtS(g-st)+'</div></div>'+(open?holidayTxListHTML(e,tr,b):'')+'</div>';
     });
     h+='</div>';
   });
@@ -4354,7 +4384,8 @@ function openModal(id){
   if(id==='addNdis')openNdisModal();
   document.getElementById('modal-'+id).classList.add('open');
 }
-function closeModal(id){document.getElementById('modal-'+id).classList.remove('open');}
+function closeModal(id){document.getElementById('modal-'+id).classList.remove('open');
+  if(id==='txDetail'&&document.getElementById('modal-additionalMoney')?.classList.contains('open'))renderAMBody();}
 function openActualSavingsDetail(){
   const{actualSavings,ndisOwed,cashSavings,mortgageAhead}=S.overall;
   const cycles=getTithingCycles();
