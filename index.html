@@ -967,6 +967,7 @@ async function loadFromSheets(){
     // Load csvPending from sheet
     const csvPendingRaw=ranges[8]?.values?.[0]?.[0];
     if(csvPendingRaw){try{S.csvPending=JSON.parse(csvPendingRaw);}catch(e){S.csvPending={};}}
+    S.csvLedger=Array.isArray(S.csvPending?.ledger)?S.csvPending.ledger:[];
     const merchantRaw=ranges[8]?.values?.[0]?.[1];
     if(merchantRaw){try{S.merchantMemory=JSON.parse(merchantRaw);}catch(e){S.merchantMemory={};}}
     const recurringRaw=ranges[8]?.values?.[0]?.[2];
@@ -1091,7 +1092,9 @@ async function saveToSheets(){
     const wfJson=JSON.stringify(wfToSave);
     data.push({range:'Workflow!A1',values:[[wfJson]]});
     // Save csvPending as JSON in a single cell
-    const csvPendingJson=JSON.stringify(S.csvPending||{});
+    const ledCut=getLastCompletedCycleDate();
+    const ledKeep=(S.csvLedger||[]).filter(l=>l.date>ledCut||!ledCut).slice(-250);
+    const csvPendingJson=JSON.stringify({...(S.csvPending||{}),ledger:ledKeep});
     data.push({range:'CSVPending!A1',values:[[csvPendingJson]]});
     const merchantJson=JSON.stringify(S.merchantMemory||{});
     data.push({range:'CSVPending!B1',values:[[merchantJson]]});
@@ -1608,8 +1611,19 @@ function renderStepBody(s,done,pending){
     // was actually lost.
     const cutoff=getLastCompletedCycleDate();
     const alreadyReviewedCount=!hasPending?S.transactions.filter(t=>t.source==='csv'&&(t.status==='accepted'||t.status==='reviewed')&&t.date>cutoff).length:0;
+    const stmtLed=(S.csvLedger||[]).filter(l=>l.date>cutoff&&(l.ids||[]).some(id=>S.transactions.some(t=>t.id===id)));
+    const stmtProv=stmtLed.filter(l=>l.prov).length;
+    const stmtLast=stmtLed.reduce((m,l)=>l.date>m?l.date:m,'');
+    const stmtWaiting=S.transactions.filter(t=>t.source==='manual'&&t.status==='pending').length;
+    const stmtPanel=stmtLed.length||stmtWaiting?`<div style="background:var(--bg2,#f5f5f2);border:1px solid var(--border,#ddd);border-radius:12px;padding:10px 12px;margin-bottom:10px;font-size:12px;line-height:1.7"><div><strong>${stmtLed.length-stmtProv}</strong> sorted${stmtProv?` · <strong>${stmtProv}</strong> provisional (still settling)`:''}</div>${stmtLast?`<div style="color:var(--text2)">Statement covers up to ${fmtDate(stmtLast)}</div>`:''}<div style="color:var(--text2)"><strong>${stmtWaiting}</strong> manual entr${stmtWaiting===1?'y':'ies'} waiting for the card to catch up</div></div>`:'';
     return`<a href="https://secure.mycard.com.au/login" target="_blank" class="btn btn-sm" style="margin-bottom:10px;display:inline-flex">🔗 Open MyCard</a>
-      <label for="csv-up" class="upload-zone" style="display:block;cursor:pointer"><div class="upload-icon">📄</div><div style="font-size:13px;font-weight:600;color:var(--text)">Click to upload MyCard CSV</div><div style="font-size:11px;color:var(--text2);margin-top:4px">${getCSVPeriodLabel()}</div></label>
+      ${stmtPanel}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+        <label for="csv-up-interim" class="btn btn-sm" style="cursor:pointer">⬆ Upload statement so far</label>
+        <label for="csv-up" class="btn btn-primary btn-sm" style="cursor:pointer">✓ Upload final statement</label>
+      </div>
+      <div style="font-size:11px;color:var(--text2);margin-top:6px">${getCSVPeriodLabel()} · Re-upload the whole file any time — anything already sorted is skipped.</div>
+      <input type="file" id="csv-up-interim" accept=".csv" onchange="handleCSV(event,true)" style="opacity:0;position:absolute;width:0;height:0;pointer-events:none">
       <input type="file" id="csv-up" accept=".csv" onchange="handleCSV(event)" style="opacity:0;position:absolute;width:0;height:0;pointer-events:none">
       ${hasPending?'<div class="banner banner-warn" style="margin-top:10px">📋 You have an unfinished review — <button class="btn btn-sm" onclick="openCSVReview(S.csvPending)" style="margin-left:4px">Resume review</button></div>':''}
       ${alreadyReviewedCount?'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn btn-sm" style="background:var(--bl);border-color:#A0C0E8;color:#103060" onclick="showTab(\'transactions\')">Fortnight\'s transactions already reviewed. View in <span style="text-decoration:underline">Transactions</span></button><button class="btn btn-primary btn-sm" onclick="doneStep(1)">✓ Continue</button></div>':'<button class="btn btn-sm" style="margin-top:10px" onclick="doneStep(1)">Skip — no statement this fortnight</button>'}`;
@@ -3123,12 +3137,13 @@ function findMatchingSubset(txs,target,tolerance=0.5){
   }
   return null;
 }
-function handleCSV(e){
+function handleCSV(e,interim){
   const file=e.target.files[0];if(!file)return;
   const reader=new FileReader();
   reader.onload=ev=>{
     const lines=ev.target.result.split('\n').filter(l=>l.trim());
     const csvTxs=[];
+    let paymentsSkipped=0;
     for(let i=1;i<lines.length;i++){
       const cols=[];let cur='',inQ=false;
       for(const ch of lines[i]){if(ch==='"'){inQ=!inQ;}else if(ch===','&&!inQ){cols.push(cur.trim());cur='';}else cur+=ch;}
@@ -3136,8 +3151,12 @@ function handleCSV(e){
       if(cols.length<5)continue;
       const rawDate=cols[0]||'';
       const date=parseMyCardDate(rawDate);
-      const amt=Math.abs(parseFloat((cols[1]||'0').replace(/[^0-9.-]/g,''))||0);
+      const rawAmt=parseFloat((cols[1]||'0').replace(/[^0-9.-]/g,''))||0;
+      const amt=Math.abs(rawAmt);
       if(!amt)continue;
+      // Card payments (e.g. BPAY to pay off the card) are not spending —
+      // skip them entirely. Only positive lines can be payments.
+      if(rawAmt>0&&(/payment/i.test(cols[4]||'')||/internal transfer/i.test(cols[6]||'')||/bpay/i.test(cols[5]||''))){paymentsSkipped++;continue;}
       // Extract last 4 digits of card
       const cardCol=cols[2]||'';
       const cardLast4Match=cardCol.match(/\d{4}$/);
@@ -3149,9 +3168,30 @@ function handleCSV(e){
       const cat=autoAssign(description,mcCategory,txDetails);
       const catObj=CATS.find(c=>c.name===cat);
       const subcat=catObj?.subs?autoSubcat(description,catObj.subs,txDetails):'';
-      csvTxs.push({id:'csv_'+Date.now()+'_'+i,date,description,amount:amt,category:cat,subcat,method:'credit',status:'pending',source:'csv',rawDetails:txDetails,cardLast4});
+      csvTxs.push({id:'csv_'+Date.now()+'_'+i,date,description,amount:amt,category:cat,subcat,method:'credit',status:'pending',source:'csv',rawDetails:txDetails,cardLast4,provisional:!(cols[8]||'').trim()});
     }
 
+
+    // ── Statement ledger: lines already sorted in an earlier upload are
+    // skipped BEFORE any manual matching, so matching itself is untouched.
+    // Count-based (identical same-day lines are each consumed once).
+    const ledNorm=d=>String(d||'').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,14);
+    const dayDiff=(a,b)=>Math.abs((new Date(a+'T00:00:00')-new Date(b+'T00:00:00'))/864e5);
+    const ledger=(S.csvLedger||[]).filter(l=>(l.ids||[]).some(id=>S.transactions.some(t=>t.id===id)));
+    const ledUsed=new Set();
+    let alreadySorted=0;
+    const csvFresh=[];
+    csvTxs.forEach(c=>{
+      const k=ledger.findIndex((l,idx)=>!ledUsed.has(idx)&&l.date===c.date&&Math.abs(l.amount-c.amount)<0.01&&l.card===c.cardLast4&&l.desc===ledNorm(c.description));
+      if(k>=0){ledUsed.add(k);alreadySorted++;}else csvFresh.push(c);
+    });
+    // Remaining lines that look like a bank-updated version of a provisional
+    // line (same card + amount, date within 3 days) get flagged, not dropped.
+    csvFresh.forEach(c=>{
+      const k=ledger.findIndex((l,idx)=>!ledUsed.has(idx)&&l.prov&&l.card===c.cardLast4&&Math.abs(l.amount-c.amount)<0.01&&dayDiff(l.date,c.date)<=3);
+      if(k>=0){ledUsed.add(k);c._overlapTx=S.transactions.find(t=>(l=>l.ids.includes(t.id))(ledger[k]));}
+    });
+    csvTxs.length=0;csvFresh.forEach(c=>csvTxs.push(c));
 
     // Get all unaccepted manual transactions from this fortnight
     const prevCycleIds=new Set((S.completedCycles||[]).flatMap(c=>c.transactionIds||[]));
@@ -3268,17 +3308,28 @@ function handleCSV(e){
           t.date===csv.date&&
           t.source!=='manual'
         );
-        if(dupMatch){
+        const dupFinal=dupMatch||csv._overlapTx;
+        if(dupFinal){
           csv.isDuplicate=true;
-          csv.duplicateOf=dupMatch;
+          csv.duplicateOf=dupFinal;
         }
         unmatchedCSV.push(csv);
       }
     }
     // Manual transactions with no CSV match
-    const unmatchedManual=manualPending.filter(m=>!matchedManualIds.has(m.id));
+    // Interim upload: manual entries that haven't hit the statement yet are
+    // simply left waiting — only the final upload asks about them.
+    const unmatchedManual=interim?[]:manualPending.filter(m=>!matchedManualIds.has(m.id));
 
-    S.csvPending={merged,unmatchedCSV,unmatchedManual,csvTxs};
+    S.csvPending={merged,unmatchedCSV,unmatchedManual,csvTxs,interim:!!interim,alreadySorted,paymentsSkipped};
+    e.target.value='';
+    if(!merged.length&&!unmatchedCSV.length&&!unmatchedManual.length){
+      S.csvPending={merged:[],unmatchedCSV:[],unmatchedManual:[],csvTxs:[]};
+      alert('Nothing new in this statement — '+alreadySorted+' line'+(alreadySorted===1?'':'s')+' already sorted'+(paymentsSkipped?', '+paymentsSkipped+' payment skipped':'')+'.');
+      if(!interim){doneStep(1);}
+      renderWorkflow();
+      return;
+    }
     openCSVReview(S.csvPending);
   };
   reader.readAsText(file);
@@ -3304,7 +3355,7 @@ function openCSVReview(data){
   unmatchedManual.sort((a,b)=>b.date.localeCompare(a.date));
   unmatchedCSV.sort((a,b)=>b.date.localeCompare(a.date));
   const total=merged.length+unmatchedCSV.length+unmatchedManual.length;
-  let html='<div style="font-size:13px;color:var(--text2);margin-bottom:14px">'+total+' transactions to review — '+merged.length+' matched to manual entries, '+unmatchedCSV.length+' new from CSV, '+unmatchedManual.length+' manual with no CSV match.</div>';
+  let html=(data.interim||data.alreadySorted||data.paymentsSkipped?'<div class="banner" style="margin-bottom:10px;font-size:12px">'+(data.interim?'Statement so far · ':'Final statement · ')+(data.alreadySorted||0)+' already sorted, skipped'+(data.paymentsSkipped?' · '+data.paymentsSkipped+' card payment skipped':'')+'</div>':'')+'<div style="font-size:13px;color:var(--text2);margin-bottom:14px">'+total+' transactions to review — '+merged.length+' matched to manual entries, '+unmatchedCSV.length+' new from CSV, '+unmatchedManual.length+' manual with no CSV match.</div>';
 
   // Section 1: Merged (manual + CSV match)
   if(merged.length){
@@ -3809,8 +3860,14 @@ function addOwedItemOnce(id,desc,amount,date){
 function acceptCSVReview(){
   ensureWorkflowSnapshot();
   const{merged,unmatchedCSV,unmatchedManual}=S.csvPending;
+  const interim=!!S.csvPending.interim;
+  const ledNorm=d=>String(d||'').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,14);
+  S.csvLedger=S.csvLedger||[];
+  const touched=new Set();
+  const ledAdd=(c,ids)=>{ids.forEach(i=>touched.add(i));S.csvLedger.push({ids,date:c.date,amount:c.amount,card:c.cardLast4||'',desc:ledNorm(c.description),prov:!!c.provisional});};
   // Process merged matches - keep manual transactions, discard raw CSV
   merged.forEach((m,i)=>{
+    ledAdd(m.csv,m.action==='merge-split'?(m.manualGroup||[]).map(x=>x.id):[m.manual?.id].filter(Boolean));
     if(m.action==='merge-split'){
       // Split group match - keep manual entries, just mark them as credit method
       (m.manualGroup||[]).forEach(mt=>{
@@ -3855,6 +3912,7 @@ function acceptCSVReview(){
   // Add unmatched CSV as pending
   unmatchedCSV.forEach((t,i)=>{
     const splitKey='c'+i;
+    let ledIds=[t.id];
     // Check the actual data (t.category==='Split'), not the DOM element's
     // current display state — checking the DOM was the actual bug: if the
     // review screen re-rendered for any reason between setting up a split
@@ -3865,8 +3923,10 @@ function acceptCSVReview(){
     if(t.category==='Split'){
       const splits=getCSVSplitRows(splitKey);
       if(splits.length){
+        ledIds=[];
         splits.forEach(sp=>{
           const partId='csv_split_'+Date.now()+'_'+Math.random();
+          ledIds.push(partId);
           S.transactions.push({id:partId,date:t.date,description:sp.description||t.description,amount:sp.amount,category:sp.category,subcat:sp.subcat||'',method:'credit',status:'pending',source:'csv'});
           if(isOwedCat(sp.category))addOwedItemOnce('ow_'+partId,sp.description||t.description,sp.amount,t.date);
         });
@@ -3890,6 +3950,7 @@ function acceptCSVReview(){
     } else {
       S.transactions.push({...t,status:'pending'});
     }
+    ledAdd(t,ledIds);
   });
   // Handle unmatched manual — moved to the recoverable Bin instead of just
   // vanishing with no trace, matching how a "Remove" on a matched card
@@ -3920,8 +3981,10 @@ function acceptCSVReview(){
   // Deliberately excludes tithe-pending, same as before — that status must
   // only ever be changed by finaliseWorkflow().
   let n=0;
-  S.transactions.filter(t=>t.status==='pending'&&t.source!=='tithe-pending').forEach(t=>{t.status='reviewed';n++;});
-  saveS();closeModal('csvReview');doneStep(1);
+  S.transactions.filter(t=>t.status==='pending'&&t.source!=='tithe-pending'&&(!interim||touched.has(t.id))).forEach(t=>{t.status='reviewed';n++;});
+  saveS();closeModal('csvReview');
+  if(interim){renderWorkflow();return;}
+  doneStep(1);
   // Check for Additional Money transactions and show transfer reminder
   const additionalAliases=['Additional','Additional Money','Renovations','💰 Additional'];
   const cutoff=getLastCompletedCycleDate();
@@ -4022,9 +4085,33 @@ function holidayTxListHTML(e,tr,b){
     return '<div '+(settle?'':'onclick="openTxDetail(\''+t.id+'\')" ')+'style="display:flex;justify-content:space-between;gap:8px;padding:5px 0 5px 14px;font-size:12px;border-top:1px dashed var(--border);'+(settle?'':'cursor:pointer')+'"><div style="min-width:0"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(t.description)+'</div><div style="font-size:10px;color:var(--text2)">'+fmtDate(t.date)+note+'</div></div><div style="font-weight:600;color:'+(t.amount<0?'var(--green)':'var(--text)')+'">'+fmtS(t.amount)+'</div></div>';
   }).join('');
 }
-function holidayCardHTML(){
-  const e=(S.overall.additionalCategories||[]).find(x=>isHolidayName(x.name)&&!x.archived);
+window._archOpen=window._archOpen||{};
+function archToggle(k){window._archOpen[k]=!window._archOpen[k];renderAMBody();}
+function archivedDetailHTML(e,idx){
+  if(isHolidayName(e.name))return holidayCardHTML(e,true);
+  const bal=calcAMBalance(e.name),started=parseFloat(e.startingBalance)||0;
+  const txs=S.transactions.filter(t=>isAMCat(t.category)&&amSubMatch(t.subcat,e.name)&&(!e.dateAdded||t.date>=e.dateAdded)).sort((a,b)=>b.date.localeCompare(a.date));
+  const esc=x=>String(x||'').replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  let h='<div style="margin:6px 0 4px;padding:10px;background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius-sm)">';
+  h+='<div style="display:flex;justify-content:space-between;font-size:12px"><span>Started with '+fmt(started)+'</span><strong>Final '+fmtS(bal)+'</strong></div>';
+  h+=txs.length?txs.map(t=>'<div onclick="openTxDetail(\''+t.id+'\')" style="display:flex;justify-content:space-between;gap:8px;padding:5px 0;font-size:12px;border-top:1px dashed var(--border);cursor:pointer"><div style="min-width:0"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(t.description)+'</div><div style="font-size:10px;color:var(--text2)">'+fmtDate(t.date)+(t.status!=='accepted'?' · '+t.status:'')+'</div></div><div style="font-weight:600">'+fmtS(t.amount)+'</div></div>').join(''):'<div style="font-size:11px;color:var(--text2);padding-top:6px">No transactions</div>';
+  h+='<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)"><div style="font-size:11px;color:var(--text2);margin-bottom:6px">Archived'+(e.archivedDate?' '+fmtDate(e.archivedDate):'')+' · read only</div><button class="btn btn-sm" style="width:100%;color:var(--blue);border-color:var(--blue)" onclick="restoreAMExtra('+idx+')">↩ Restore '+esc(e.name)+'</button></div></div>';
+  return h;
+}
+function archivedSectionHTML(list,extras){
+  if(!list.length)return'';
+  const open=!!window._archOpen['_all'];
+  let h='<div style="margin-top:14px"><div onclick="archToggle(\'_all\')" style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface2);cursor:pointer;font-size:13px;font-weight:700"><span>📦 Archived ('+list.length+')</span><span style="color:var(--text3)">'+(open?'▾':'▸')+'</span></div>';
+  if(open)list.forEach(c=>{
+    const k=String(c.idx),o=!!window._archOpen[k];
+    h+='<div style="margin-top:6px"><div onclick="archToggle(\''+k+'\')" style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;font-size:13px;cursor:pointer"><span><span style="display:inline-block;width:14px;color:var(--text3)">'+(o?'▾':'▸')+'</span>'+c.name+'</span><span style="font-weight:700;color:'+(c.balance<0?'var(--red)':'var(--text)')+'">final '+fmtS(c.balance)+'</span></div>'+(o?archivedDetailHTML(extras[c.idx],c.idx):'')+'</div>';
+  });
+  return h+'</div>';
+}
+function holidayCardHTML(eArg,ro){
+  const e=eArg||(S.overall.additionalCategories||[]).find(x=>isHolidayName(x.name)&&!x.archived);
   if(!e)return'';
+  const ek=x=>String(e.name+'|'+x).replace(/'/g,"\\'");
   const pot=calcAMBalance(e.name),started=parseFloat(e.startingBalance)||0;
   const acc=holidayTxs(e,['accepted']);
   const inFlight=holidayTxs(e,['pending','reviewed']).reduce((a,t)=>a+(t.amount||0),0);
@@ -4049,15 +4136,16 @@ function holidayCardHTML(){
     const tg=sumPos(tt),ts=sumNeg(tt);
     h+='<div style="margin-top:8px;padding:10px;background:var(--surface2);border:1px solid var(--border);border-radius:var(--radius-sm)">';
     h+='<div style="display:flex;justify-content:space-between;align-items:baseline"><div style="font-size:14px;font-weight:700">'+tr+' Holiday</div><div style="font-weight:700">'+fmtS(tg-ts)+'</div></div>';
-    if(holidayIsFlat(tr)){const k=tr+'|',open=!!window._hsOpen[k];h+='<div onclick="holidayToggle(\''+k+'\')" style="font-size:11px;color:var(--text2);margin-top:2px;cursor:pointer"><span style="display:inline-block;width:14px;color:var(--text3)">'+(open?'▾':'▸')+'</span>'+(ts>0?'spent '+fmt(tg)+' · settled −'+fmt(ts):'Tap to see transactions')+'</div>'+(open?holidayTxListHTML(e,tr,''):'');}
+    if(holidayIsFlat(tr)){const k=e.name+'|'+tr+'|',open=!!window._hsOpen[k];h+='<div onclick="holidayToggle(\''+k.replace(/'/g,"\\\\'")+'\')" style="font-size:11px;color:var(--text2);margin-top:2px;cursor:pointer"><span style="display:inline-block;width:14px;color:var(--text3)">'+(open?'▾':'▸')+'</span>'+(ts>0?'spent '+fmt(tg)+' · settled −'+fmt(ts):'Tap to see transactions')+'</div>'+(open?holidayTxListHTML(e,tr,''):'');}
     else holidayBuckets().forEach(b=>{
       const bt=tt.filter(t=>holidayParse(t,e.name).bucket===b);
       const g=sumPos(bt),st=sumNeg(bt);
-      const k=tr+'|'+b,open=!!window._hsOpen[k];
+      const k=e.name+'|'+tr+'|'+b,open=!!window._hsOpen[k];
       h+='<div style="border-top:1px solid var(--border)"><div onclick="holidayToggle(\''+k.replace(/'/g,"\\'")+'\')" style="display:flex;justify-content:space-between;padding:6px 0;font-size:13px;cursor:pointer"><div><div style="font-weight:600"><span style="display:inline-block;width:14px;color:var(--text3)">'+(open?'▾':'▸')+'</span>'+b+'</div>'+(st>0?'<div style="font-size:11px;color:var(--text2);padding-left:14px">spent '+fmt(g)+' · settled −'+fmt(st)+'</div>':'')+'</div><div style="font-weight:700">'+fmtS(g-st)+'</div></div>'+(open?holidayTxListHTML(e,tr,b):'')+'</div>';
     });
     h+='</div>';
   });
+  if(!ro){
   // Holiday transactions not yet placed in a trip + bucket
   const unsorted=S.transactions.filter(t=>isAMCat(t.category)&&amSubMatch(t.subcat,e.name)&&t.source!=='holiday-settle'&&!holidayIsSorted(t,e)).sort((a,b)=>b.date.localeCompare(a.date));
   if(unsorted.length){
@@ -4077,18 +4165,20 @@ function holidayCardHTML(){
   h+='<select id="hs-bucket" onchange="hsDefaults()" style="font-size:12px;padding:6px">'+holidayOptions(e,'')+'</select>';
   h+='<select id="hs-budget" style="font-size:12px;padding:6px">'+budgets.map(n=>'<option value="'+n+'">'+n+'</option>').join('')+'</select></div>';
   h+='<div style="display:flex;gap:6px"><input type="number" id="hs-amt" step="0.01" min="0" placeholder="Amount" style="flex:1;font-size:12px;padding:6px"><button class="btn btn-sm btn-primary" onclick="applyHolidaySettle()">Settle</button></div></div>';
+  }
   // Existing settlements (undo)
   const groups={};
-  S.transactions.filter(t=>t.source==='holiday-settle'&&isAMCat(t.category)).forEach(t=>{groups[t.notes]=t;});
+  S.transactions.filter(t=>t.source==='holiday-settle'&&isAMCat(t.category)&&amSubMatch(t.subcat,e.name)).forEach(t=>{groups[t.notes]=t;});
   const gl=Object.values(groups);
   if(gl.length){
     h+='<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border)"><div style="font-size:12px;font-weight:700;margin-bottom:4px">Settlements</div>';
     gl.sort((a,b)=>b.date.localeCompare(a.date)).forEach(t=>{
-      h+='<div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;padding:3px 0"><span>'+fmtDate(t.date)+' · '+t.description+'</span><span><strong>'+fmt(t.amount)+'</strong> <a href="#" style="color:var(--red);margin-left:6px" onclick="event.preventDefault();undoHolidaySettle(\''+t.notes+'\')">undo</a></span></div>';
+      h+='<div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;padding:3px 0"><span>'+fmtDate(t.date)+' · '+t.description+'</span><span><strong>'+fmt(t.amount)+'</strong>'+(ro?'':' <a href="#" style="color:var(--red);margin-left:6px" onclick="event.preventDefault();undoHolidaySettle(\''+t.notes+'\')">undo</a>')+'</span></div>';
     });
     h+='</div>';
   }
-  h+='<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border)"><button class="btn btn-sm" style="width:100%;color:var(--text2)" onclick="archiveHoliday()">📦 Archive '+e.name+' (trips finished)</button></div>';
+  if(ro){const ix=(S.overall.additionalCategories||[]).indexOf(e);h+='<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border)"><div style="font-size:11px;color:var(--text2);margin-bottom:6px">Archived'+(e.archivedDate?' '+fmtDate(e.archivedDate):'')+' · read only</div><button class="btn btn-sm" style="width:100%;color:var(--blue);border-color:var(--blue)" onclick="restoreAMExtra('+ix+')">↩ Restore '+e.name+'</button></div>';}
+  else h+='<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border)"><button class="btn btn-sm" style="width:100%;color:var(--text2)" onclick="archiveHoliday()">📦 Archive '+e.name+' (trips finished)</button></div>';
   return h+'</div>';
 }
 function archiveHoliday(){
@@ -4192,7 +4282,7 @@ function renderAMBody(){
       +'</div>'
       +'</div>';
   });
-  html+='</div>'+holidayCardHTML()+(archivedList.length?'<div style="margin-top:12px;font-size:12px;color:var(--text2)"><div style="font-weight:700;margin-bottom:4px">Archived</div>'+archivedList.map(c=>'<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0"><span>'+c.name+' · final '+fmtS(c.balance)+'</span><a href="#" style="color:var(--blue)" onclick="event.preventDefault();restoreAMExtra('+c.idx+')">restore</a></div>').join('')+'</div>':'')+'<button class="btn btn-sm" style="margin-top:10px;color:var(--blue);border-color:var(--blue)" onclick="addAMExtra()">+ Add category</button>';
+  html+='</div>'+holidayCardHTML()+archivedSectionHTML(archivedList,extras)+'<button class="btn btn-sm" style="margin-top:10px;color:var(--blue);border-color:var(--blue)" onclick="addAMExtra()">+ Add category</button>';
   const body=document.getElementById('am-body');
   if(body)body.innerHTML=html;
 }
