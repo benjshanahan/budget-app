@@ -463,7 +463,7 @@ input[type=file]{opacity:0;position:absolute;width:0;height:0;pointer-events:non
     <div class="modal-title">Review credit card transactions</div>
     <div id="csv-review-body"></div>
     <div class="modal-actions">
-      <button class="btn" onclick="saveS();closeModal('csvReview');renderWorkflow()">Cancel</button>
+      <button class="btn" onclick="saveS();closeModal('csvReview');renderWorkflow()">💾 Save &amp; finish later</button>
       <button class="btn btn-primary" onclick="acceptCSVReview()">✓ Accept all transactions</button>
     </div>
   </div>
@@ -1611,11 +1611,15 @@ function renderStepBody(s,done,pending){
     // was actually lost.
     const cutoff=getLastCompletedCycleDate();
     const alreadyReviewedCount=!hasPending?S.transactions.filter(t=>t.source==='csv'&&(t.status==='accepted'||t.status==='reviewed')&&t.date>cutoff).length:0;
+    const _cp=S.csvPending||{};
+    const revItems=[...(_cp.merged||[]),...(_cp.unmatchedCSV||[])];
+    const revDone=revItems.filter(x=>x._reviewed).length;
+    const revTotal=revItems.length+(_cp.unmatchedManual||[]).length;
     const stmtLed=(S.csvLedger||[]).filter(l=>l.date>cutoff&&(l.ids||[]).some(id=>S.transactions.some(t=>t.id===id)));
     const stmtProv=stmtLed.filter(l=>l.prov).length;
     const stmtLast=stmtLed.reduce((m,l)=>l.date>m?l.date:m,'');
     const stmtWaiting=S.transactions.filter(t=>t.source==='manual'&&t.status==='pending').length;
-    const stmtPanel=stmtLed.length||stmtWaiting?`<div style="background:var(--bg2,#f5f5f2);border:1px solid var(--border,#ddd);border-radius:12px;padding:10px 12px;margin-bottom:10px;font-size:12px;line-height:1.7"><div><strong>${stmtLed.length-stmtProv}</strong> sorted${stmtProv?` · <strong>${stmtProv}</strong> provisional (still settling)`:''}</div>${stmtLast?`<div style="color:var(--text2)">Statement covers up to ${fmtDate(stmtLast)}</div>`:''}<div style="color:var(--text2)"><strong>${stmtWaiting}</strong> manual entr${stmtWaiting===1?'y':'ies'} waiting for the card to catch up</div></div>`:'';
+    const stmtPanel=stmtLed.length||stmtWaiting?`<div style="background:var(--bg2,#f5f5f2);border:1px solid var(--border,#ddd);border-radius:12px;padding:10px 12px;margin-bottom:10px;font-size:12px;line-height:1.7"><div><strong>${stmtLed.length-stmtProv}</strong> sorted${stmtProv?` · <strong>${stmtProv}</strong> provisional (still settling)`:''}</div>${stmtLast?`<div style="color:var(--text2)">Statement covers up to ${fmtDate(stmtLast)}</div>`:''}<div style="color:var(--text2)"><strong>${stmtWaiting}</strong> unmatched manual transaction${stmtWaiting===1?'':'s'}</div></div>`:'';
     return`<a href="https://secure.mycard.com.au/login" target="_blank" class="btn btn-sm" style="margin-bottom:10px;display:inline-flex">🔗 Open MyCard</a>
       ${stmtPanel}
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
@@ -1625,7 +1629,7 @@ function renderStepBody(s,done,pending){
       <div style="font-size:11px;color:var(--text2);margin-top:6px">${getCSVPeriodLabel()} · Re-upload the whole file any time — anything already sorted is skipped.</div>
       <input type="file" id="csv-up-interim" accept=".csv" onchange="handleCSV(event,true)" style="opacity:0;position:absolute;width:0;height:0;pointer-events:none">
       <input type="file" id="csv-up" accept=".csv" onchange="handleCSV(event)" style="opacity:0;position:absolute;width:0;height:0;pointer-events:none">
-      ${hasPending?'<div class="banner banner-warn" style="margin-top:10px">📋 You have an unfinished review — <button class="btn btn-sm" onclick="openCSVReview(S.csvPending)" style="margin-left:4px">Resume review</button></div>':''}
+      ${hasPending?'<div class="banner banner-warn" style="margin-top:10px">📋 Unfinished review — '+revDone+' of '+revTotal+' sorted. Your progress is saved — <button class="btn btn-sm" onclick="openCSVReview(S.csvPending)" style="margin-left:4px">Resume review</button></div>':''}
       ${alreadyReviewedCount?'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn btn-sm" style="background:var(--bl);border-color:#A0C0E8;color:#103060" onclick="showTab(\'transactions\')">Fortnight\'s transactions already reviewed. View in <span style="text-decoration:underline">Transactions</span></button><button class="btn btn-primary btn-sm" onclick="doneStep(1)">✓ Continue</button></div>':'<button class="btn btn-sm" style="margin-top:10px" onclick="doneStep(1)">Skip — no statement this fortnight</button>'}`;
   }
   if(s.action==='review')return`${pending>0?'<div class="banner banner-warn" style="margin-bottom:10px">👁 '+pending+' transactions to review</div>':''}<button class="btn btn-primary btn-sm" onclick="showTab(\'transactions\');doneStep(2)">👁 Review transactions</button>`;
@@ -1950,6 +1954,7 @@ function resetWorkflow(){
     }
     S.overall.ndisOwed=Math.max(0,(S.overall.ndisOwed||0)-(S.workflowData.ndisAddedAmount||0));
     S.workflowData={};
+    S.csvLedger=[];
     S.csvPending={merged:[],unmatchedCSV:[],unmatchedManual:[],csvTxs:[]};
     saveS();
     renderWorkflow();
@@ -3139,6 +3144,8 @@ function findMatchingSubset(txs,target,tolerance=0.5){
 }
 function handleCSV(e,interim){
   const file=e.target.files[0];if(!file)return;
+  const _p=S.csvPending||{};
+  if((_p.merged?.length||_p.unmatchedCSV?.length)&&!confirm('You have an unfinished review with saved progress.\n\nUploading another file will replace it and you will lose that progress. Continue?')){e.target.value='';return;}
   const reader=new FileReader();
   reader.onload=ev=>{
     const lines=ev.target.result.split('\n').filter(l=>l.trim());
