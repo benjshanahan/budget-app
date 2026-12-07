@@ -3324,13 +3324,11 @@ function handleCSV(e,interim){
       }
     }
     // Manual transactions with no CSV match
-    // Interim upload: manual entries that haven't hit the statement yet are
-    // simply left waiting — only the final upload asks about them.
-    const unmatchedManual=interim?[]:manualPending.filter(m=>!matchedManualIds.has(m.id));
+    const unmatchedManual=manualPending.filter(m=>!matchedManualIds.has(m.id));
 
     S.csvPending={merged,unmatchedCSV,unmatchedManual,csvTxs,interim:!!interim,alreadySorted,paymentsSkipped};
     e.target.value='';
-    if(!merged.length&&!unmatchedCSV.length&&!unmatchedManual.length){
+    if(!merged.length&&!unmatchedCSV.length&&(interim||!unmatchedManual.length)){
       S.csvPending={merged:[],unmatchedCSV:[],unmatchedManual:[],csvTxs:[]};
       alert('Nothing new in this statement — '+alreadySorted+' line'+(alreadySorted===1?'':'s')+' already sorted'+(paymentsSkipped?', '+paymentsSkipped+' payment skipped':'')+'.');
       if(!interim){doneStep(1);}
